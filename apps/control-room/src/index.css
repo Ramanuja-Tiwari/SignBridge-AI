@@ -1,0 +1,90 @@
+
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #182230;
+  background: #f5f7fb;
+}
+
+html, body, #root {
+  min-width: 320px;
+  min-height: 100%;
+  margin: 0;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* Emergency management tabs */
+.queue-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 20px;
+  border-bottom: 1px solid #e7edf5;
+  background: #ffffff;
+}
+
+.queue-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 1px solid #dfe6f0;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #52647c;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.queue-tab:hover {
+  background: #f3f6fc;
+  border-color: #cbd8ec;
+}
+
+.queue-tab.selected {
+  background: #eaf0ff;
+  color: #2456d8;
+  border-color: #b9ccff;
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  margin: 4px 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #c6d2e4;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-item:hover,
+.nav-item:focus-visible {
+  background: #1b2c43;
+  color: #ffffff;
+  outline: none;
+}
+
+.nav-item.active {
+  background: #263d5b;
+  color: #ffffff;
+}
+
+.queue-section,
+.chat-section {
+  scroll-margin-top: 24px;
+}

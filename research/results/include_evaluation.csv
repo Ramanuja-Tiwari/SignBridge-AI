@@ -1,0 +1,12 @@
+video,expected,predicted,confidence_percent,top1_correct,top5_correct,top5_predictions,frames,inference_ms,total_time_ms,status,error
+doctor_01.MOV,doctor,doctor,69.59,True,True,"doctor, bank, brown, time, slow",68,17.91,3543.59,success,
+doctor_03.MOV,doctor,doctor,62.34,True,True,"doctor, brown, time, bank, friend",51,13.46,2684.98,success,
+hospital_01.MOV,hospital,hospital,97.04,True,True,"hospital, dog, wet, screen, strong",69,13.57,3407.68,success,
+hospital_02.MOV,hospital,hospital,96.75,True,True,"hospital, house, dog, temple, strong",54,12.02,2961.8,success,
+hospital_03.MOV,hospital,hospital,97.23,True,True,"hospital, house, dog, temple, strong",56,12.67,2950.46,success,
+hospital_04.MOV,hospital,hospital,92.76,True,True,"hospital, dog, wet, temple, strong",61,12.25,3129.99,success,
+medicine_01.MOV,medicine,medicine,80.49,True,True,"medicine, sport, pocket, parent, long",63,13.38,3165.49,success,
+medicine_03.MOV,medicine,medicine,23.94,True,True,"medicine, card, sport, we, bathroom",76,11.93,3746.68,success,
+police_01.MOV,police,police,62.0,True,True,"police, monday, tuesday, bank, teacher",49,11.97,2553.0,success,
+police_02.MOV,police,police,95.8,True,True,"police, clock, library, hard, parent",51,13.38,2599.51,success,
+police_03.MOV,police,police,97.99,True,True,"police, clock, hard, library, wife",52,12.37,2629.03,success,

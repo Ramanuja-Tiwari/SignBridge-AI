@@ -1,11 +1,13 @@
 node_modules/
 dist/
+.vite/
 build/
 .env
 .env.*
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 **/venv/
 **/.venv/
 *.py[cod]
@@ -18,3 +20,63 @@ ai/datasets/processed/
 
 .vscode/
 .idea/
+# AI research environment
+research/.venv/
+
+# External research repositories
+research/INCLUDE/
+
+# Pretrained model checkpoints
+research/checkpoints/
+
+# Research test videos
+research/test_videos/
+
+# Generated landmarks
+research/keypoints/
+
+/ai/datasets/raw/
+/ai/datasets/processed/
+
+# Python cache
+__pycache__/
+*.pyc
+
+*.pth
+*.pt
+*.onnx
+*.ckpt
+*.safetensors
+*.h5
+*.tflite
+
+
+# Dataset archives
+*.zip
+*.tar
+*.tar.gz
+*.7z
+
+# Video recordings
+*.MOV
+*.mov
+*.mp4
+*.avi
+*.mkv
+*.webm
+
+*.part
+*.log
+# Allow environment variable templates
+!.env.example
+
+# Additional model files
+*.keras
+
+# Private emergency recordings and generated media
+/recordings/
+/storage/
+/research/live_recordings/
+
+# Local database backups
+/database/backups/

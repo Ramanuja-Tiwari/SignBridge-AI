@@ -1,0 +1,45 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>SignBridge Control Room Test</title>
+</head>
+<body>
+    <h2>SignBridge Control Room Test</h2>
+    <button id="connect">Connect</button>
+    <pre id="output"></pre>
+
+    <script>
+        const output = document.getElementById("output");
+        let ws;
+
+        document.getElementById("connect").onclick = () => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                output.textContent += "Already connected\n";
+                return;
+            }
+
+            ws = new WebSocket(
+                "ws://127.0.0.1:8000/ws/control-room/operator_test_001"
+            );
+
+            ws.onopen = () => {
+                output.textContent += "Connected to control room\n";
+            };
+
+            ws.onmessage = (event) => {
+                output.textContent += event.data + "\n";
+            };
+
+            ws.onerror = () => {
+                output.textContent += "WebSocket connection error\n";
+            };
+
+            ws.onclose = () => {
+                output.textContent += "Disconnected\n";
+            };
+        };
+    </script>
+</body>
+</html>

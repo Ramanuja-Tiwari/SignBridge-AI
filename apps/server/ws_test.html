@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>SignBridge WebSocket Test</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 700px;
+            margin: 40px auto;
+            padding: 20px;
+        }
+
+        input,
+        select,
+        button {
+            padding: 10px;
+            margin: 5px 0;
+        }
+
+        button {
+            cursor: pointer;
+        }
+
+        #messages {
+            margin-top: 20px;
+            padding: 15px;
+            border: 1px solid #ccc;
+            min-height: 200px;
+        }
+
+        .message {
+            margin-bottom: 8px;
+            padding: 5px;
+        }
+
+        .connected {
+            color: green;
+            font-weight: bold;
+        }
+
+        .disconnected {
+            color: red;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>SignBridge WebSocket Test</h1>
+
+    <label>
+        Role:
+    </label>
+
+    <br>
+
+    <select id="role">
+        <option value="user">Citizen</option>
+        <option value="operator">Operator</option>
+    </select>
+
+    <br>
+
+    <label>
+        Session ID:
+    </label>
+
+    <br>
+
+    <input
+        id="sessionId"
+        value="test-session-001"
+    >
+
+    <br>
+
+    <label>
+        User / Operator ID:
+    </label>
+
+    <br>
+
+    <input
+        id="identityId"
+        value="test-user"
+    >
+
+    <br>
+
+    <button id="connectButton">
+        Connect
+    </button>
+
+    <button id="disconnectButton">
+        Disconnect
+    </button>
+
+    <hr>
+
+    <input
+        id="messageInput"
+        placeholder="Type a message..."
+    >
+
+    <button id="sendButton">
+        Send
+    </button>
+
+    <div id="messages"></div>
+
+
+    <script>
+
+        let socket = null;
+
+
+        const messages =
+            document.getElementById("messages");
+
+        const role =
+            document.getElementById("role");
+
+        const sessionId =
+            document.getElementById("sessionId");
+
+        const identityId =
+            document.getElementById("identityId");
+
+        const messageInput =
+            document.getElementById("messageInput");
+
+        const connectButton =
+            document.getElementById("connectButton");
+
+        const disconnectButton =
+            document.getElementById("disconnectButton");
+
+        const sendButton =
+            document.getElementById("sendButton");
+
+
+        function addMessage(message) {
+
+            const div =
+                document.createElement("div");
+
+            div.className = "message";
+
+            div.textContent = message;
+
+            messages.appendChild(div);
+        }
+
+
+        role.addEventListener("change", function () {
+
+            if (role.value === "user") {
+
+                identityId.value = "test-user";
+
+            } else {
+
+                identityId.value = "test-operator";
+
+            }
+
+        });
+
+
+        connectButton.addEventListener(
+            "click",
+            function () {
+
+                console.log("Connect clicked");
+
+
+                if (
+                    socket &&
+                    socket.readyState === WebSocket.OPEN
+                ) {
+
+                    addMessage(
+                        "Already connected"
+                    );
+
+                    return;
+                }
+
+
+                const selectedRole =
+                    role.value;
+
+                const currentSession =
+                    sessionId.value.trim();
+
+                const currentIdentity =
+                    identityId.value.trim();
+
+
+                if (!currentSession) {
+
+                    addMessage(
+                        "⚠️ Session ID is required"
+                    );
+
+                    return;
+                }
+
+
+                if (!currentIdentity) {
+
+                    addMessage(
+                        "⚠️ User/Operator ID is required"
+                    );
+
+                    return;
+                }
+
+
+                let url;
+
+
+                if (selectedRole === "user") {
+
+                    url =
+                        `ws://127.0.0.1:8000/ws/user/${currentSession}/${currentIdentity}`;
+
+                } else {
+
+                    url =
+                        `ws://127.0.0.1:8000/ws/operator/${currentSession}/${currentIdentity}`;
+
+                }
+
+
+                console.log(
+                    "Connecting to:",
+                    url
+                );
+
+
+                addMessage(
+                    `Connecting as ${selectedRole}...`
+                );
+
+
+                socket =
+                    new WebSocket(url);
+
+
+                socket.onopen =
+                    function () {
+
+                        console.log(
+                            "WebSocket connected"
+                        );
+
+                        addMessage(
+                            `🟢 Connected as ${selectedRole}`
+                        );
+
+                    };
+
+
+                socket.onmessage =
+                    function (event) {
+
+                        console.log(
+                            "Server:",
+                            event.data
+                        );
+
+                        addMessage(
+                            "📩 " + event.data
+                        );
+
+                    };
+
+
+                socket.onerror =
+                    function (error) {
+
+                        console.error(
+                            "WebSocket error:",
+                            error
+                        );
+
+                        addMessage(
+                            "❌ WebSocket error"
+                        );
+
+                    };
+
+
+                socket.onclose =
+                    function () {
+
+                        console.log(
+                            "WebSocket disconnected"
+                        );
+
+                        addMessage(
+                            "🔴 Disconnected"
+                        );
+
+                        socket = null;
+
+                    };
+
+            }
+        );
+
+
+        sendButton.addEventListener(
+            "click",
+            function () {
+
+                if (
+                    !socket ||
+                    socket.readyState !== WebSocket.OPEN
+                ) {
+
+                    addMessage(
+                        "⚠️ WebSocket is not connected"
+                    );
+
+                    return;
+                }
+
+
+                const text =
+                    messageInput.value.trim();
+
+
+                if (!text) {
+
+                    addMessage(
+                        "⚠️ Please enter a message"
+                    );
+
+                    return;
+                }
+
+
+                const message = {
+
+                    type: "message",
+
+                    text: text
+
+                };
+
+
+                console.log(
+                    "Sending:",
+                    message
+                );
+
+
+                socket.send(
+                    JSON.stringify(message)
+                );
+
+
+                messageInput.value = "";
+
+            }
+        );
+
+
+        disconnectButton.addEventListener(
+            "click",
+            function () {
+
+                if (socket) {
+
+                    socket.close();
+
+                }
+
+            }
+        );
+
+    </script>
+
+</body>
+
+</html>
