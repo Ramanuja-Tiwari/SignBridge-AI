@@ -1,0 +1,298 @@
+"""Isolated characterization of the existing session service.
+
+Run from the repository root with the backend Python and -B. Only the service
+and its real Pydantic session model are loaded. Repository and notification
+imports are replaced before execution, so settings, secrets and MongoDB are
+never imported. HTTP/WS authentication and authorization are outside this unit
+boundary and remain required application controls.
+
+Tests named ``known_gap`` describe defects temporarily. Update those tests when
+the defects are fixed. They do not make missing notifications or ignored write
+failures permanent contracts. No test requires unauthenticated access.
+"""
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import importlib.util
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "apps" / "server" / "app"
+
+
+def load_source(name, path):
+    """Execute a specific file without importing the application entrypoint."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class MemorySessions:
+    """Synthetic storage matching the repository's async call signatures.
+
+    Copies emulate detached database results. This fake deliberately makes no
+    claim about MongoDB indexes, concurrency, serialization or query ordering.
+    """
+
+    def __init__(self):
+        self.rows = {}
+
+    async def create_session(self, session):
+        row = session.model_dump(mode="json")
+        self.rows[row["session_id"]] = deepcopy(row)
+        return deepcopy(row)
+
+    async def get_session(self, session_id):
+        return deepcopy(self.rows.get(session_id))
+
+    async def update_session(self, session_id, updates):
+        if session_id not in self.rows:
+            return False
+        self.rows[session_id].update(deepcopy(updates))
+        return True
+
+    async def end_session(self, session_id):
+        return await self.update_session(session_id, {
+            "status": "ended",
+            "ended_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    async def get_waiting_sessions(self):
+        return deepcopy([r for r in self.rows.values() if r["status"] == "waiting"])
+
+    async def get_active_sessions(self):
+        return deepcopy([r for r in self.rows.values() if r["status"] == "active"])
+
+
+class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.storage = MemorySessions()
+        self.manager = SimpleNamespace(
+            send_to_control_room=AsyncMock(), send_to_session=AsyncMock(),
+        )
+        repository = ModuleType("app.repositories.session_repository")
+        self.repository = repository
+        for name in (
+            "create_session", "get_session", "update_session", "end_session",
+            "get_waiting_sessions", "get_active_sessions",
+        ):
+            setattr(repository, name, AsyncMock(wraps=getattr(self.storage, name)))
+
+        model = load_source("_contract_session_model", APP / "models" / "sessions.py")
+        connection_module = ModuleType("app.api.websocket.connection_manager")
+        connection_module.manager = self.manager
+        # Stub the full parent hierarchy too, avoiding accidental package imports.
+        imports = {}
+        for name in (
+            "app", "app.api", "app.api.websocket", "app.models", "app.repositories",
+        ):
+            package = ModuleType(name)
+            package.__path__ = []
+            imports[name] = package
+        imports.update({
+            "app.models.sessions": model,
+            "app.repositories.session_repository": repository,
+            "app.api.websocket.connection_manager": connection_module,
+        })
+        # The context restores sys.modules immediately, even if execution fails.
+        with patch.dict(sys.modules, imports):
+            self.service = load_source(
+                "_contract_session_service", APP / "services" / "session_service.py",
+            )
+
+    async def create(self, message=""):
+        return await self.service.start_emergency_session("synthetic-citizen", message)
+
+    def clear_notifications(self):
+        self.manager.send_to_control_room.reset_mock()
+        self.manager.send_to_session.reset_mock()
+
+    def assert_no_notifications(self):
+        self.manager.send_to_control_room.assert_not_awaited()
+        self.manager.send_to_session.assert_not_awaited()
+
+    async def test_creation_returns_persisted_waiting_session(self):
+        before = datetime.now(timezone.utc)
+        row = await self.create()
+        self.assertEqual(row, self.storage.rows[row["session_id"]])
+        self.assertEqual(row["citizen_id"], "synthetic-citizen")
+        self.assertEqual(row["status"], "waiting")
+        self.assertIsNone(row["operator_id"])
+        self.assertIsNone(row["connected_at"])
+        self.assertIsNone(row["ended_at"])
+        created = datetime.fromisoformat(row["created_at"])
+        self.assertEqual(created.utcoffset().total_seconds(), 0)
+        self.assertLessEqual(before, created)
+        self.assertLessEqual(created, datetime.now(timezone.utc))
+        self.repository.create_session.assert_awaited_once()
+
+    async def test_identifiers_are_distinct_uuid4_strings(self):
+        first, second = await self.create(), await self.create()
+        self.assertNotEqual(first["session_id"], second["session_id"])
+        for row in (first, second):
+            identifier = UUID(row["session_id"])
+            self.assertEqual(identifier.version, 4)
+            self.assertEqual(str(identifier), row["session_id"])
+
+    async def test_initial_message_is_trimmed_and_internal_text_preserved(self):
+        row = await self.create("  Synthetic request\nplease reply  ")
+        self.assertEqual(row["initial_message"], "Synthetic request\nplease reply")
+
+    async def test_empty_and_whitespace_initial_messages_become_none(self):
+        for message in ("", " \t\n "):
+            with self.subTest(message=repr(message)):
+                self.assertIsNone((await self.create(message))["initial_message"])
+
+    async def test_message_limit_accepts_1000_and_rejects_1001(self):
+        row = await self.create("x" * 1000)
+        self.assertEqual(len(row["initial_message"]), 1000)
+        self.repository.create_session.reset_mock()
+        self.clear_notifications()
+        # Use the real model's validation type without importing application code.
+        from pydantic import ValidationError
+
+        with self.assertRaises(ValidationError):
+            await self.create("x" * 1001)
+        self.repository.create_session.assert_not_awaited()
+        self.assert_no_notifications()
+
+    async def test_creation_event_payloads_and_session_destination(self):
+        row = await self.create("Synthetic request")
+        shared = {
+            "type": "emergency_created", "session_id": row["session_id"],
+            "citizen_id": "synthetic-citizen", "status": "waiting",
+        }
+        self.manager.send_to_control_room.assert_awaited_once_with({
+            **shared, "message": "A new emergency request is waiting.",
+        })
+        self.manager.send_to_session.assert_awaited_once_with({
+            **shared, "message": "A new emergency session has been created.",
+        }, row["session_id"])
+
+    async def test_activation_preserves_identity_and_sets_operator_and_timestamp(self):
+        row = await self.create("Synthetic request")
+        active = await self.service.activate_session(row["session_id"], "synthetic-operator")
+        self.assertEqual(active["status"], "active")
+        self.assertEqual(active["operator_id"], "synthetic-operator")
+        for field in ("session_id", "citizen_id", "initial_message", "created_at"):
+            self.assertEqual(active[field], row[field])
+        self.assertIsNone(active["ended_at"])
+        connected = datetime.fromisoformat(active["connected_at"])
+        self.assertEqual(connected.utcoffset().total_seconds(), 0)
+        self.repository.update_session.assert_awaited_once_with(row["session_id"], {
+            "operator_id": "synthetic-operator", "status": "active",
+            "connected_at": active["connected_at"],
+        })
+        self.assertEqual(active, await self.service.fetch_session(row["session_id"]))
+
+    async def test_missing_session_activation_returns_none_without_write(self):
+        self.assertIsNone(await self.service.activate_session("missing", "synthetic-operator"))
+        self.repository.update_session.assert_not_awaited()
+        self.assert_no_notifications()
+
+    async def test_active_and_ended_sessions_cannot_be_activated_again(self):
+        row = await self.create()
+        identifier = row["session_id"]
+        await self.service.activate_session(identifier, "synthetic-operator")
+        for state in ("active", "ended"):
+            with self.subTest(state=state):
+                if state == "ended":
+                    await self.service.finish_emergency_session(identifier)
+                before = deepcopy(self.storage.rows)
+                self.repository.update_session.reset_mock()
+                self.clear_notifications()
+                self.assertIsNone(await self.service.activate_session(identifier, "other-operator"))
+                self.assertEqual(self.storage.rows, before)
+                self.repository.update_session.assert_not_awaited()
+                self.assert_no_notifications()
+
+    async def test_waiting_and_active_sessions_can_be_terminated(self):
+        for state in ("waiting", "active"):
+            with self.subTest(state=state):
+                row = await self.create()
+                identifier = row["session_id"]
+                if state == "active":
+                    row = await self.service.activate_session(identifier, "synthetic-operator")
+                self.clear_notifications()
+                self.assertTrue(await self.service.finish_emergency_session(identifier))
+                ended = await self.service.fetch_session(identifier)
+                self.assertEqual(ended["status"], "ended")
+                self.assertIsNotNone(ended["ended_at"])
+                self.assertEqual(datetime.fromisoformat(ended["ended_at"]).utcoffset().total_seconds(), 0)
+                for field in ("session_id", "citizen_id", "operator_id", "connected_at", "created_at"):
+                    self.assertEqual(ended[field], row[field])
+                self.manager.send_to_session.assert_awaited_once_with({
+                    "type": "emergency_ended", "session_id": identifier,
+                    "status": "ended", "message": "The emergency session has ended.",
+                }, identifier)
+
+    async def test_missing_session_termination_returns_false_without_write(self):
+        self.assertFalse(await self.service.finish_emergency_session("missing"))
+        self.repository.end_session.assert_not_awaited()
+        self.assert_no_notifications()
+
+    async def test_repeated_termination_preserves_timestamp_and_does_not_notify(self):
+        row = await self.create()
+        await self.service.finish_emergency_session(row["session_id"])
+        before = deepcopy(self.storage.rows)
+        self.repository.end_session.reset_mock()
+        self.clear_notifications()
+        self.assertFalse(await self.service.finish_emergency_session(row["session_id"]))
+        self.assertEqual(before, self.storage.rows)
+        self.repository.end_session.assert_not_awaited()
+        self.assert_no_notifications()
+
+    async def test_failed_termination_write_returns_false_without_notification(self):
+        row = await self.create()
+        self.repository.end_session.side_effect = None
+        self.repository.end_session.return_value = False
+        self.clear_notifications()
+        self.assertFalse(await self.service.finish_emergency_session(row["session_id"]))
+        self.assertEqual(self.storage.rows[row["session_id"]]["status"], "waiting")
+        self.assert_no_notifications()
+
+    async def test_fetch_existing_and_missing_session(self):
+        row = await self.create()
+        self.assertEqual(await self.service.fetch_session(row["session_id"]), row)
+        self.assertIsNone(await self.service.fetch_session("missing"))
+        self.repository.get_session.assert_any_await("missing")
+
+    async def test_list_wrappers_delegate_and_follow_lifecycle(self):
+        self.assertEqual(await self.service.fetch_waiting_sessions(), [])
+        self.assertEqual(await self.service.fetch_active_sessions(), [])
+        row = await self.create()
+        self.assertEqual(await self.service.fetch_waiting_sessions(), [row])
+        active = await self.service.activate_session(row["session_id"], "synthetic-operator")
+        self.assertEqual(await self.service.fetch_waiting_sessions(), [])
+        self.assertEqual(await self.service.fetch_active_sessions(), [active])
+        await self.service.finish_emergency_session(row["session_id"])
+        self.assertEqual(await self.service.fetch_active_sessions(), [])
+        self.repository.get_waiting_sessions.assert_awaited()
+        self.repository.get_active_sessions.assert_awaited()
+
+    async def test_known_gap_activation_emits_no_acceptance_notification(self):
+        """Temporary observation. Clients need emergency_accepted on activation."""
+        row = await self.create()
+        self.clear_notifications()
+        await self.service.activate_session(row["session_id"], "synthetic-operator")
+        self.assert_no_notifications()
+
+    async def test_known_gap_activation_ignores_failed_update_result(self):
+        """Temporary defect. A failed write currently returns the waiting record."""
+        row = await self.create()
+        self.repository.update_session.return_value = False
+        self.assertEqual(
+            await self.service.activate_session(row["session_id"], "synthetic-operator"), row,
+        )
+        self.repository.update_session.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
