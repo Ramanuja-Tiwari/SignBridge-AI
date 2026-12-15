@@ -9,7 +9,7 @@ from app.repositories.session_repository import (
     create_session,
     get_session,
     claim_waiting_session,
-    end_session,
+    end_open_session,
     get_waiting_sessions,
     get_active_sessions,
 )
@@ -95,25 +95,29 @@ async def activate_session(
 
 
 async def finish_emergency_session(session_id: str) -> bool:
-    existing = await get_session(session_id)
-
-    if existing is None or existing["status"] == "ended":
+    ended = await end_open_session(session_id, datetime.now(timezone.utc).isoformat())
+    if ended is None:
         return False
 
-    ended = await end_session(session_id)
+    confirmed_id = ended["session_id"]
+    event = {
+        "type": "emergency_ended",
+        "session_id": confirmed_id,
+        "status": "ended",
+        "message": "The emergency session has ended.",
+    }
+    deliveries = {
+        "citizen": manager.send_to_user(event, confirmed_id, ended["citizen_id"]),
+        "control room": manager.send_to_control_room(event, best_effort=True),
+    }
+    operator_id = ended.get("operator_id")
+    if operator_id:
+        deliveries["operator"] = manager.send_to_operator(event, confirmed_id, operator_id)
 
-    if not ended:
-        return False
-
-    await manager.send_to_session(
-        {
-            "type": "emergency_ended",
-            "session_id": session_id,
-            "status": "ended",
-            "message": "The emergency session has ended.",
-        },
-        session_id,
-    )
+    results = await asyncio.gather(*deliveries.values(), return_exceptions=True)
+    for destination, result in zip(deliveries, results):
+        if isinstance(result, Exception):
+            logger.warning("Termination notification failed for %s", destination)
 
     return True
 

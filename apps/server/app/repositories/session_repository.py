@@ -72,16 +72,24 @@ async def update_session(session_id: str, updates: dict) -> bool:
     return result.modified_count > 0
 
 
+async def end_open_session(session_id: str, ended_at: str) -> dict | None:
+    """Return the ended document only to the request that closed it."""
+    collection = get_sessions_collection()
+    return await collection.find_one_and_update(
+        {"session_id": session_id, "status": {"$in": ["waiting", "active"]}},
+        {"$set": {"status": "ended", "ended_at": ended_at}},
+        projection={"_id": 0},
+        return_document=ReturnDocument.AFTER,
+    )
+
+
 async def end_session(session_id: str) -> bool:
+    """Preserve the boolean repository interface for existing callers."""
     from datetime import datetime, timezone
 
-    return await update_session(
-        session_id,
-        {
-            "status": "ended",
-            "ended_at": datetime.now(timezone.utc).isoformat(),
-        },
-    )
+    ended = await end_open_session(session_id, datetime.now(timezone.utc).isoformat())
+    return ended is not None
+
 
 async def get_waiting_sessions() -> list[dict]:
     collection = get_sessions_collection()

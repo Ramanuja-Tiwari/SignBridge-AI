@@ -1,7 +1,7 @@
 """Isolated regression tests for the session service.
 
-Run from the repository root with the backend Python and -B. The HTTP test
-calls the session router in-process. All storage and socket I/O use
+Run from the repository root with the backend Python and -B. The HTTP tests
+call the session router in-process. All storage and socket I/O use
 fakes. HTTP/WS authentication and authorization remain separate controls.
 """
 
@@ -58,17 +58,12 @@ class MemorySessions:
         row.update(status="active", operator_id=operator_id, connected_at=connected_at)
         return deepcopy(row)
 
-    async def update_session(self, session_id, updates):
-        if session_id not in self.rows:
-            return False
-        self.rows[session_id].update(deepcopy(updates))
-        return True
-
-    async def end_session(self, session_id):
-        return await self.update_session(session_id, {
-            "status": "ended",
-            "ended_at": datetime.now(timezone.utc).isoformat(),
-        })
+    async def end_open_session(self, session_id, ended_at):
+        row = self.rows.get(session_id)
+        if row is None or row["status"] not in ("waiting", "active"):
+            return None
+        row.update(status="ended", ended_at=ended_at)
+        return deepcopy(row)
 
     async def get_waiting_sessions(self):
         return deepcopy([r for r in self.rows.values() if r["status"] == "waiting"])
@@ -84,11 +79,12 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
             send_to_control_room=AsyncMock(),
             send_to_session=AsyncMock(),
             send_to_user=AsyncMock(),
+            send_to_operator=AsyncMock(),
         )
         repository = ModuleType("app.repositories.session_repository")
         self.repository = repository
         for name in (
-            "create_session", "get_session", "claim_waiting_session", "end_session",
+            "create_session", "get_session", "claim_waiting_session", "end_open_session",
             "get_waiting_sessions", "get_active_sessions",
         ):
             setattr(repository, name, AsyncMock(wraps=getattr(self.storage, name)))
@@ -122,11 +118,29 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         self.manager.send_to_control_room.reset_mock()
         self.manager.send_to_session.reset_mock()
         self.manager.send_to_user.reset_mock()
+        self.manager.send_to_operator.reset_mock()
 
     def assert_no_notifications(self):
         self.manager.send_to_control_room.assert_not_awaited()
         self.manager.send_to_session.assert_not_awaited()
         self.manager.send_to_user.assert_not_awaited()
+        self.manager.send_to_operator.assert_not_awaited()
+
+    def assert_termination_notifications(self, ended):
+        identifier = ended["session_id"]
+        event = {
+            "type": "emergency_ended", "session_id": identifier,
+            "status": "ended", "message": "The emergency session has ended.",
+        }
+        self.manager.send_to_user.assert_awaited_once_with(event, identifier, ended["citizen_id"])
+        if ended.get("operator_id"):
+            self.manager.send_to_operator.assert_awaited_once_with(
+                event, identifier, ended["operator_id"],
+            )
+        else:
+            self.manager.send_to_operator.assert_not_awaited()
+        self.manager.send_to_control_room.assert_awaited_once_with(event, best_effort=True)
+        self.manager.send_to_session.assert_not_awaited()
 
     def assert_acceptance_notifications(self, activated):
         event = {
@@ -274,43 +288,42 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.repository.claim_waiting_session.await_count, 2)
         self.assert_acceptance_notifications(winner)
 
-    async def test_http_200_despite_delivery_failures_then_409_for_loser(self):
+    async def post_session(self, identifier, action, body=None):
         with patch.dict(sys.modules, {"app.services.session_service": self.service}):
             routes = load_source("_session_routes", APP / "api" / "routes" / "sessions.py")
 
         # Mount only the session routes. No server, startup hooks or database.
         app = FastAPI()
         app.include_router(routes.router)
+        scope = {
+            "type": "http", "method": "POST",
+            "path": f"/sessions/{identifier}/{action}",
+            "headers": [(b"content-type", b"application/json")],
+            "query_string": b"",
+        }
+        receive = AsyncMock(return_value={
+            "type": "http.request",
+            "body": json.dumps(body).encode() if body is not None else b"",
+        })
+        send = AsyncMock()
+        await app(scope, receive, send)
+        start, response = [call.args[0] for call in send.await_args_list]
+        return start["status"], json.loads(response["body"])
+
+    async def test_http_200_despite_delivery_failures_then_409_for_loser(self):
         identifier = (await self.create())["session_id"]
-
-        async def accept(operator_id):
-            scope = {
-                "type": "http", "method": "POST",
-                "path": f"/sessions/{identifier}/activate",
-                "headers": [(b"content-type", b"application/json")],
-                "query_string": b"",
-            }
-            receive = AsyncMock(return_value={
-                "type": "http.request",
-                "body": json.dumps({"operator_id": operator_id}).encode(),
-            })
-            send = AsyncMock()
-            await app(scope, receive, send)
-            start, response = [call.args[0] for call in send.await_args_list]
-            return start["status"], json.loads(response["body"])
-
         self.clear_notifications()
         self.manager.send_to_user.side_effect = ConnectionError()
         self.manager.send_to_control_room.side_effect = ConnectionError()
         with self.assertLogs(self.service.logger, level="WARNING"):
-            status, active = await accept("winner")
+            status, active = await self.post_session(identifier, "activate", {"operator_id": "winner"})
         self.assertEqual(status, 200)
         self.assertEqual(active, self.storage.rows[identifier])
         self.assertEqual(active["operator_id"], "winner")
         self.assert_acceptance_notifications(active)
 
         self.clear_notifications()
-        status, _ = await accept("loser")
+        status, _ = await self.post_session(identifier, "activate", {"operator_id": "loser"})
         self.assertEqual(status, 409)
         self.assertEqual(self.storage.rows[identifier], active)
         self.assert_no_notifications()
@@ -318,47 +331,218 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_waiting_and_active_sessions_can_be_terminated(self):
         for state in ("waiting", "active"):
             with self.subTest(state=state):
-                row = await self.create()
+                row = await self.create("Synthetic request")
                 identifier = row["session_id"]
                 if state == "active":
                     row = await self.service.activate_session(identifier, "synthetic-operator")
                 self.clear_notifications()
                 self.assertTrue(await self.service.finish_emergency_session(identifier))
-                ended = await self.service.fetch_session(identifier)
+                self.repository.get_session.assert_not_awaited()
+                ended = self.storage.rows[identifier]
                 self.assertEqual(ended["status"], "ended")
                 self.assertIsNotNone(ended["ended_at"])
                 self.assertEqual(datetime.fromisoformat(ended["ended_at"]).utcoffset().total_seconds(), 0)
-                for field in ("session_id", "citizen_id", "operator_id", "connected_at", "created_at"):
-                    self.assertEqual(ended[field], row[field])
-                self.manager.send_to_session.assert_awaited_once_with({
-                    "type": "emergency_ended", "session_id": identifier,
-                    "status": "ended", "message": "The emergency session has ended.",
-                }, identifier)
+                self.assertEqual(ended, {**row, "status": "ended", "ended_at": ended["ended_at"]})
+                self.assert_termination_notifications(ended)
 
-    async def test_missing_session_termination_returns_false_without_write(self):
+    async def test_missing_session_termination_returns_false_without_creating_session(self):
         self.assertFalse(await self.service.finish_emergency_session("missing"))
-        self.repository.end_session.assert_not_awaited()
+        self.assertEqual(self.storage.rows, {})
         self.assert_no_notifications()
 
     async def test_repeated_termination_preserves_timestamp_and_does_not_notify(self):
         row = await self.create()
         await self.service.finish_emergency_session(row["session_id"])
         before = deepcopy(self.storage.rows)
-        self.repository.end_session.reset_mock()
         self.clear_notifications()
         self.assertFalse(await self.service.finish_emergency_session(row["session_id"]))
         self.assertEqual(before, self.storage.rows)
-        self.repository.end_session.assert_not_awaited()
         self.assert_no_notifications()
 
     async def test_failed_termination_write_returns_false_without_notification(self):
         row = await self.create()
-        self.repository.end_session.side_effect = None
-        self.repository.end_session.return_value = False
+        self.repository.end_open_session.return_value = None
         self.clear_notifications()
         self.assertFalse(await self.service.finish_emergency_session(row["session_id"]))
         self.assertEqual(self.storage.rows[row["session_id"]]["status"], "waiting")
         self.assert_no_notifications()
+
+    async def test_termination_routes_only_to_confirmed_participants_and_queue(self):
+        ended = {
+            "session_id": "stored-session", "citizen_id": "stored-citizen",
+            "operator_id": "assigned-operator", "status": "ended",
+            "initial_message": "private synthetic message",
+        }
+        self.repository.end_open_session.return_value = ended
+        self.assertTrue(await self.service.finish_emergency_session("requested-session"))
+        self.assert_termination_notifications(ended)
+
+    async def test_concurrent_ends_preserve_winning_timestamp_and_notify_once(self):
+        identifier = (await self.create())["session_id"]
+        await self.service.activate_session(identifier, "assigned")
+        self.clear_notifications()
+        first_ready = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def controlled_end(session_id, ended_at):
+            if not first_ready.is_set():
+                first_ready.set()
+                await release_first.wait()
+            return await self.storage.end_open_session(session_id, ended_at)
+
+        self.repository.end_open_session.side_effect = controlled_end
+        first_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        winning_time = first_time.replace(second=1)
+        with patch.object(self.service, "datetime") as clock:
+            clock.now.side_effect = [first_time, winning_time]
+            async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+                first = group.create_task(self.service.finish_emergency_session(identifier))
+                await first_ready.wait()
+                self.assert_no_notifications()
+                winner = await self.service.finish_emergency_session(identifier)
+                release_first.set()
+
+        self.assertIs(winner, True)
+        self.assertIs(first.result(), False)
+        ended = self.storage.rows[identifier]
+        self.assertEqual(ended["status"], "ended")
+        self.assertEqual(ended["ended_at"], winning_time.isoformat())
+        self.assert_termination_notifications(ended)
+
+    async def test_termination_before_pending_claim_prevents_activation(self):
+        identifier = (await self.create())["session_id"]
+        self.clear_notifications()
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_claim(*args):
+            ready.set()
+            await release.wait()
+            return await self.storage.claim_waiting_session(*args)
+
+        self.repository.claim_waiting_session.side_effect = delayed_claim
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            claim = group.create_task(self.service.activate_session(identifier, "late"))
+            await ready.wait()
+            self.assertTrue(await self.service.finish_emergency_session(identifier))
+            release.set()
+
+        self.assertIsNone(claim.result())
+        ended = self.storage.rows[identifier]
+        self.assertEqual(ended["status"], "ended")
+        self.assertIsNone(ended["operator_id"])
+        self.assertIsNone(ended["connected_at"])
+        self.assert_termination_notifications(ended)
+
+    async def test_activation_before_pending_end_includes_newly_assigned_operator(self):
+        identifier = (await self.create())["session_id"]
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_end(*args):
+            ready.set()
+            await release.wait()
+            return await self.storage.end_open_session(*args)
+
+        self.repository.end_open_session.side_effect = delayed_end
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            finish = group.create_task(self.service.finish_emergency_session(identifier))
+            await ready.wait()
+            self.clear_notifications()
+            active = await self.service.activate_session(identifier, "assigned")
+            self.assert_acceptance_notifications(active)
+            self.clear_notifications()
+            release.set()
+
+        self.assertTrue(finish.result())
+        ended = self.storage.rows[identifier]
+        self.assertEqual(ended["status"], "ended")
+        self.assertEqual(ended["operator_id"], "assigned")
+        self.assertEqual(ended["connected_at"], active["connected_at"])
+        self.assert_termination_notifications(ended)
+
+    async def test_delayed_acceptance_delivery_cannot_reopen_ended_session(self):
+        identifier = (await self.create())["session_id"]
+        connections = load_source(
+            "_connections", APP / "api" / "websocket" / "connection_manager.py",
+        )
+        pending = asyncio.Event()
+        release = asyncio.Event()
+        received = []
+
+        async def slow_queue(event):
+            if event["type"] == "emergency_accepted":
+                pending.set()
+                await release.wait()
+            received.append(event["type"])
+
+        sockets = connections.manager.active_connections
+        sockets["control_room:assigned"] = SimpleNamespace(send_json=slow_queue)
+        operator = AsyncMock()
+        sockets[f"session:{identifier}:operator:assigned"] = SimpleNamespace(send_json=operator)
+        with patch.object(self.service, "manager", connections.manager):
+            async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+                claim = group.create_task(self.service.activate_session(identifier, "assigned"))
+                await pending.wait()
+                self.assertTrue(await self.service.finish_emergency_session(identifier))
+                snapshot = deepcopy(self.storage.rows[identifier])
+                release.set()
+
+        self.assertEqual(claim.result()["status"], "active")
+        self.assertEqual(snapshot["status"], "ended")
+        self.assertEqual(self.storage.rows[identifier], snapshot)
+        self.assertCountEqual(received, ["emergency_accepted", "emergency_ended"])
+        operator.assert_awaited_once()
+        self.assertEqual(operator.await_args.args[0]["type"], "emergency_ended")
+
+    async def test_end_http_200_despite_delivery_failures_then_404_without_notifications(self):
+        identifier = (await self.create())["session_id"]
+        await self.service.activate_session(identifier, "assigned")
+        self.clear_notifications()
+        for send in (
+            self.manager.send_to_user,
+            self.manager.send_to_operator,
+            self.manager.send_to_control_room,
+        ):
+            send.side_effect = ConnectionError("private transport detail")
+        with self.assertLogs(self.service.logger, level="WARNING") as logs:
+            status, body = await self.post_session(identifier, "end")
+        self.assertNotIn("private transport detail", str(logs.output))
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"message": "Emergency session ended", "session_id": identifier})
+        ended = self.storage.rows[identifier]
+        self.assertEqual(ended["status"], "ended")
+        self.assert_termination_notifications(ended)
+
+        self.clear_notifications()
+        for target in (identifier, "missing"):
+            status, body = await self.post_session(target, "end")
+            self.assertEqual(status, 404)
+            self.assertEqual(body, {"detail": "Session not found or already ended"})
+        self.assert_no_notifications()
+
+    async def test_termination_isolates_failed_and_disconnected_sockets(self):
+        identifier = (await self.create())["session_id"]
+        await self.service.activate_session(identifier, "assigned")
+        connections = load_source(
+            "_connections", APP / "api" / "websocket" / "connection_manager.py",
+        )
+        sockets = connections.manager.active_connections
+        failed = AsyncMock(side_effect=ConnectionError("private transport detail"))
+        healthy = AsyncMock()
+        unrelated = AsyncMock()
+        # The assigned operator's chat socket is disconnected.
+        sockets[f"session:{identifier}:user:synthetic-citizen"] = SimpleNamespace(send_json=failed)
+        sockets[f"session:{identifier}:user:other"] = SimpleNamespace(send_json=unrelated)
+        sockets[f"session:{identifier}:operator:other"] = SimpleNamespace(send_json=unrelated)
+        sockets["control_room:offline"] = SimpleNamespace(send_json=AsyncMock(side_effect=OSError()))
+        sockets["control_room:online"] = SimpleNamespace(send_json=healthy)
+        with patch.object(self.service, "manager", connections.manager), self.assertLogs(level="WARNING"):
+            self.assertTrue(await self.service.finish_emergency_session(identifier))
+        self.assertEqual(self.storage.rows[identifier]["status"], "ended")
+        failed.assert_awaited_once()
+        healthy.assert_awaited_once_with(failed.await_args.args[0])
+        unrelated.assert_not_awaited()
 
     async def test_fetch_existing_and_missing_session(self):
         row = await self.create()
