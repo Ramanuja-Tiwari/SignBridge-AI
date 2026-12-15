@@ -1,4 +1,10 @@
+import asyncio
+import logging
+
 from fastapi import WebSocket
+
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectionManager:
@@ -78,14 +84,25 @@ class ConnectionManager:
             connection_id,
         )
 
-    async def send_to_control_room(self, message: dict):
-        prefix = "control_room:"
-
-        for connection_id, websocket in list(
-            self.active_connections.items()
-        ):
-            if connection_id.startswith(prefix):
+    async def send_to_control_room(self, message: dict, *, best_effort: bool = False) -> None:
+        recipients = [
+            websocket
+            for connection_id, websocket in self.active_connections.items()
+            if connection_id.startswith("control_room:")
+        ]
+        if not best_effort:
+            for websocket in recipients:
                 await websocket.send_json(message)
+            return
+
+        async def notify(websocket: WebSocket) -> None:
+            try:
+                await websocket.send_json(message)
+            except Exception:
+                # Socket errors can contain private data. Log only the failure.
+                logger.warning("Control-room notification delivery failed")
+
+        await asyncio.gather(*(notify(websocket) for websocket in recipients))
 
 
 manager = ConnectionManager()

@@ -1,9 +1,10 @@
-from app.api.websocket.connection_manager import manager
+import asyncio
+import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from app.api.websocket.connection_manager import manager
 from app.models.sessions import EmergencySession
-
 from app.repositories.session_repository import (
     create_session,
     get_session,
@@ -13,8 +14,7 @@ from app.repositories.session_repository import (
     get_active_sessions,
 )
 
-
-
+logger = logging.getLogger(__name__)
 
 
 async def start_emergency_session(
@@ -59,11 +59,38 @@ async def activate_session(
     session_id: str,
     operator_id: str,
 ) -> dict | None:
-    return await claim_waiting_session(
+    activated = await claim_waiting_session(
         session_id,
         operator_id,
         datetime.now(timezone.utc).isoformat(),
     )
+    if activated is None:
+        return None
+
+    event = {
+        "type": "emergency_accepted",
+        "session_id": activated["session_id"],
+        "operator_id": activated["operator_id"],
+        "status": activated["status"],
+    }
+    # The claim is committed. Delivery failures must not turn it into a conflict.
+    results = await asyncio.gather(
+        manager.send_to_user(
+            {**event, "message": "An operator accepted your emergency."},
+            activated["session_id"],
+            activated["citizen_id"],
+        ),
+        manager.send_to_control_room(
+            {**event, "message": "An operator accepted an emergency."},
+            best_effort=True,
+        ),
+        return_exceptions=True,
+    )
+    for destination, result in zip(("citizen", "control room"), results):
+        if isinstance(result, Exception):
+            logger.warning("Acceptance notification failed for %s", destination)
+
+    return activated
 
 
 
