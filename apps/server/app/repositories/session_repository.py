@@ -1,4 +1,6 @@
 
+from pymongo import ReturnDocument
+
 from app.core.database import mongodb
 from app.models.sessions import EmergencySession
 
@@ -35,6 +37,27 @@ async def get_session(session_id: str) -> dict | None:
     return await collection.find_one(
         {"session_id": session_id},
         {"_id": 0},
+    )
+
+
+async def claim_waiting_session(
+    session_id: str,
+    operator_id: str,
+    connected_at: str,
+) -> dict | None:
+    """Assign the operator only if this document is still waiting at write time."""
+    collection = get_sessions_collection()
+    return await collection.find_one_and_update(
+        {"session_id": session_id, "status": "waiting"},
+        {
+            "$set": {
+                "operator_id": operator_id,
+                "status": "active",
+                "connected_at": connected_at,
+            },
+        },
+        projection={"_id": 0},
+        return_document=ReturnDocument.AFTER,
     )
 
 

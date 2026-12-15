@@ -1,7 +1,7 @@
 """Isolated characterization of the existing session service.
 
-Run from the repository root with the backend Python and -B. Only the service
-and its real Pydantic session model are loaded. Repository and notification
+Run from the repository root with the backend Python and -B. The conflict
+test also calls the route handler directly. Repository and notification
 imports are replaced before execution, so settings, secrets and MongoDB are
 never imported. HTTP/WS authentication and authorization are outside this unit
 boundary and remain required application controls.
@@ -10,6 +10,7 @@ The ``known_gap`` test documents the missing acceptance notification until it
 is implemented. No test requires unauthenticated access.
 """
 
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 import importlib.util
@@ -19,6 +20,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
+
+from fastapi import HTTPException
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +54,14 @@ class MemorySessions:
     async def get_session(self, session_id):
         return deepcopy(self.rows.get(session_id))
 
+    async def claim_waiting_session(self, session_id, operator_id, connected_at):
+        # Model one conditional write without yielding between match and update.
+        row = self.rows.get(session_id)
+        if row is None or row["status"] != "waiting":
+            return None
+        row.update(status="active", operator_id=operator_id, connected_at=connected_at)
+        return deepcopy(row)
+
     async def update_session(self, session_id, updates):
         if session_id not in self.rows:
             return False
@@ -79,7 +90,7 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         repository = ModuleType("app.repositories.session_repository")
         self.repository = repository
         for name in (
-            "create_session", "get_session", "update_session", "end_session",
+            "create_session", "get_session", "claim_waiting_session", "end_session",
             "get_waiting_sessions", "get_active_sessions",
         ):
             setattr(repository, name, AsyncMock(wraps=getattr(self.storage, name)))
@@ -185,15 +196,15 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(active["ended_at"])
         connected = datetime.fromisoformat(active["connected_at"])
         self.assertEqual(connected.utcoffset().total_seconds(), 0)
-        self.repository.update_session.assert_awaited_once_with(row["session_id"], {
-            "operator_id": "synthetic-operator", "status": "active",
-            "connected_at": active["connected_at"],
-        })
+        self.repository.claim_waiting_session.assert_awaited_once_with(
+            row["session_id"], "synthetic-operator", active["connected_at"],
+        )
+        self.repository.get_session.assert_not_awaited()
         self.assertEqual(active, await self.service.fetch_session(row["session_id"]))
 
-    async def test_missing_session_activation_returns_none_without_write(self):
+    async def test_missing_session_activation_returns_none_without_creating_session(self):
         self.assertIsNone(await self.service.activate_session("missing", "synthetic-operator"))
-        self.repository.update_session.assert_not_awaited()
+        self.assertEqual(self.storage.rows, {})
         self.assert_no_notifications()
 
     async def test_active_and_ended_sessions_cannot_be_activated_again(self):
@@ -205,12 +216,56 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
                 if state == "ended":
                     await self.service.finish_emergency_session(identifier)
                 before = deepcopy(self.storage.rows)
-                self.repository.update_session.reset_mock()
                 self.clear_notifications()
                 self.assertIsNone(await self.service.activate_session(identifier, "other-operator"))
                 self.assertEqual(self.storage.rows, before)
-                self.repository.update_session.assert_not_awaited()
                 self.assert_no_notifications()
+
+    async def test_competing_claims_preserve_winner_and_timestamp(self):
+        """Hold the first request at the fake repository until the second wins."""
+        identifier = (await self.create())["session_id"]
+        first_ready = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def controlled_claim(session_id, operator_id, connected_at):
+            if operator_id == "first":
+                first_ready.set()
+                await release_first.wait()
+            return await self.storage.claim_waiting_session(session_id, operator_id, connected_at)
+
+        self.repository.claim_waiting_session.side_effect = controlled_claim
+        # Distinct values make a timestamp overwrite visible even on coarse clocks.
+        first_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        second_time = first_time.replace(second=1)
+        with patch.object(self.service, "datetime") as clock:
+            clock.now.side_effect = [first_time, second_time]
+            async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+                first = group.create_task(self.service.activate_session(identifier, "first"))
+                await first_ready.wait()
+                winner = await self.service.activate_session(identifier, "second")
+                self.clear_notifications()
+                release_first.set()
+
+        self.assertIsNone(first.result())
+        self.assertEqual(winner["status"], "active")
+        self.assertEqual(winner["operator_id"], "second")
+        self.assertEqual(winner["connected_at"], second_time.isoformat())
+        self.assertEqual(self.storage.rows[identifier], winner)
+        self.assertEqual(self.repository.claim_waiting_session.await_count, 2)
+        self.assert_no_notifications()
+
+    async def test_losing_operator_gets_http_409(self):
+        with patch.dict(sys.modules, {"app.services.session_service": self.service}):
+            routes = load_source("_session_routes", APP / "api" / "routes" / "sessions.py")
+
+        identifier = (await self.create())["session_id"]
+        await self.service.activate_session(identifier, "winner")
+        self.clear_notifications()
+        request = routes.ActivateSessionRequest(operator_id="loser")
+        with self.assertRaises(HTTPException) as error:
+            await routes.accept_emergency_session(identifier, request)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assert_no_notifications()
 
     async def test_waiting_and_active_sessions_can_be_terminated(self):
         for state in ("waiting", "active"):
@@ -285,14 +340,14 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_activation_write_returns_none_without_notification(self):
         row = await self.create()
-        self.repository.update_session.return_value = False
+        self.repository.claim_waiting_session.return_value = None
         self.clear_notifications()
 
         result = await self.service.activate_session(row["session_id"], "synthetic-operator")
 
         self.assertIsNone(result)
-        self.repository.update_session.assert_awaited_once()
-        self.repository.get_session.assert_awaited_once_with(row["session_id"])
+        self.repository.claim_waiting_session.assert_awaited_once()
+        self.repository.get_session.assert_not_awaited()
         self.assertEqual(self.storage.rows[row["session_id"]], row)
         self.assert_no_notifications()
 

@@ -7,7 +7,7 @@ from app.models.sessions import EmergencySession
 from app.repositories.session_repository import (
     create_session,
     get_session,
-    update_session,
+    claim_waiting_session,
     end_session,
     get_waiting_sessions,
     get_active_sessions,
@@ -59,24 +59,11 @@ async def activate_session(
     session_id: str,
     operator_id: str,
 ) -> dict | None:
-    existing = await get_session(session_id)
-
-    if existing is None or existing["status"] != "waiting":
-        return None
-
-    updated = await update_session(
+    return await claim_waiting_session(
         session_id,
-        {
-            "operator_id": operator_id,
-            "status": "active",
-            "connected_at": datetime.now(timezone.utc).isoformat(),
-        },
+        operator_id,
+        datetime.now(timezone.utc).isoformat(),
     )
-
-    if not updated:
-        return None
-
-    return await get_session(session_id)
 
 
 
