@@ -64,7 +64,7 @@ async def activate_session(
     if existing is None or existing["status"] != "waiting":
         return None
 
-    await update_session(
+    updated = await update_session(
         session_id,
         {
             "operator_id": operator_id,
@@ -72,6 +72,9 @@ async def activate_session(
             "connected_at": datetime.now(timezone.utc).isoformat(),
         },
     )
+
+    if not updated:
+        return None
 
     return await get_session(session_id)
 

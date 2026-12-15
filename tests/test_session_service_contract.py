@@ -6,9 +6,8 @@ imports are replaced before execution, so settings, secrets and MongoDB are
 never imported. HTTP/WS authentication and authorization are outside this unit
 boundary and remain required application controls.
 
-Tests named ``known_gap`` describe defects temporarily. Update those tests when
-the defects are fixed. They do not make missing notifications or ignored write
-failures permanent contracts. No test requires unauthenticated access.
+The ``known_gap`` test documents the missing acceptance notification until it
+is implemented. No test requires unauthenticated access.
 """
 
 from copy import deepcopy
@@ -284,14 +283,18 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         await self.service.activate_session(row["session_id"], "synthetic-operator")
         self.assert_no_notifications()
 
-    async def test_known_gap_activation_ignores_failed_update_result(self):
-        """Temporary defect. A failed write currently returns the waiting record."""
+    async def test_failed_activation_write_returns_none_without_notification(self):
         row = await self.create()
         self.repository.update_session.return_value = False
-        self.assertEqual(
-            await self.service.activate_session(row["session_id"], "synthetic-operator"), row,
-        )
+        self.clear_notifications()
+
+        result = await self.service.activate_session(row["session_id"], "synthetic-operator")
+
+        self.assertIsNone(result)
         self.repository.update_session.assert_awaited_once()
+        self.repository.get_session.assert_awaited_once_with(row["session_id"])
+        self.assertEqual(self.storage.rows[row["session_id"]], row)
+        self.assert_no_notifications()
 
 
 if __name__ == "__main__":
