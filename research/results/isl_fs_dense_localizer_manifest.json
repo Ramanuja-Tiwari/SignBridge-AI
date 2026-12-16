@@ -1,0 +1,47 @@
+{
+  "architecture": "Stage 1 ResNet-18 with linear 512 to 27 head, signer-independent",
+  "attribution": "Dense Frame Annotations for Low-Resource ISL Fingerspelling Recognition",
+  "bytes": 44841388,
+  "filename": "frame_classifier_signer.pt",
+  "frame_batch": 64,
+  "inspection": {
+    "all_finite": true,
+    "device": "cpu",
+    "memory_limit_bytes": 4294967296,
+    "parameters": 11190363,
+    "root": "OrderedDict",
+    "strict": true,
+    "tensor_bytes": 44800012,
+    "tensors": {
+      "torch.float32": 102,
+      "torch.int64": 20
+    },
+    "timeout_s": 120,
+    "unsafe_globals": [],
+    "weights_only": true
+  },
+  "license": "CC BY-NC 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "max_endpoint_gap_s": 0.3,
+  "min_endpoint_span_s": 0.5,
+  "preprocessing": "Existing uint8 linear resize 224x224 then RGB and ImageNet normalization",
+  "project": "https://kirandevraj.github.io/ISL-Fingerspelling/",
+  "protocol": "https://github.com/Kirandevraj/ISL-Fingerspelling-Dense",
+  "publisher": "R. Kirandevraj, V. K. Kurmi, V. P. Namboodiri and C. V. Jawahar, ICPR 2026",
+  "publisher_lfs_sha256": "6dab0e88f8f4473d4d9d7ce2274a9f3c4e6f5014c3f113e2221851c3916687c2",
+  "revision": "7782c74253bc10d51ea4082a09ac9f987589caf8",
+  "score": "Maximum softmax across 27 labels, uncalibrated",
+  "source": "https://huggingface.co/kirandevraj/ISL-Fingerspelling/resolve/7782c74253bc10d51ea4082a09ac9f987589caf8/frame_classifier_signer.pt",
+  "synthetic_only": {
+    "frames": 65,
+    "inference_ms": 1577.6982000097632,
+    "load_ms": 223.79880002699792,
+    "repeat_identical": true,
+    "seed": 29,
+    "worker_peak_mib": 761.88671875
+  },
+  "threshold": 0.95,
+  "use": "Unmodified weights for noncommercial academic evaluation.",
+  "verified_local_sha256": "6dab0e88f8f4473d4d9d7ce2274a9f3c4e6f5014c3f113e2221851c3916687c2",
+  "vocabulary": " abcdefghijklmnopqrstuvwxyz"
+}
