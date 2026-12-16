@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "dataset": "kirandevraj/ISL-Fingerspelling",
+  "dataset_revision": "f62471b421bd2244664c6814ad4a80a6e314d537",
+  "publisher": "Kirandevraj et al., ISL-FS-Dense, ICPR 2026",
+  "project": "https://kirandevraj.github.io/ISL-Fingerspelling/",
+  "license": "CC BY-NC 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "use": "Noncommercial academic evaluation. Original media unchanged and stored externally.",
+  "selection": "Six curated example clips listed by the authors. All standard test. Use signer_split for the signer checkpoint.",
+  "demo_directory": "https://github.com/Kirandevraj/ISL-Fingerspelling-Dense/tree/ff63d3822b16a0af4a0022ec8f355da4b5ca764e/samples/clips",
+  "framing": "Publisher describes the bundled examples as signer-framed. Preserved as distributed. Exact crop boxes unknown.",
+  "acquired_utc": "2026-12-16T06:59:46.8403955Z",
+  "metadata": [
+    {
+      "filename": "fingerspelling_annotations_updated.csv",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/fingerspelling_annotations_updated.csv",
+      "bytes": 42163,
+      "publisher_git_blob_sha1": "7973341138123e28e89dfbe0b6e94f16204fe79f",
+      "local_sha256": "77f2d0a975fa7d96d74a1fb938a5e42f099d5ab25b10654adb32b677f90fb86a"
+    },
+    {
+      "filename": "signer_split.csv",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/signer_split.csv",
+      "bytes": 46608,
+      "publisher_git_blob_sha1": "22ecd97ae035c09246f1dd86e2fc7488c58cc1f1",
+      "local_sha256": "74f779781a227e4372043c42b328e7e3d6816dbe63a68df00728fd3a25d6af78"
+    },
+    {
+      "filename": "split_info.csv",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/split_info.csv",
+      "bytes": 32506,
+      "publisher_git_blob_sha1": "98a719db4e38f62ef102ae707f0bff0fe9a63095",
+      "local_sha256": "0c9dc6ce089ddccc064fbb378cb7a27a2465fc3c445abc7b8b3e62e031dabe93"
+    }
+  ],
+  "samples": [
+    {
+      "filename": "-QvgvxCbm1o_seg000.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/-QvgvxCbm1o_seg000.mp4",
+      "bytes": 1083250,
+      "publisher_lfs_sha256": "c216e9c64d85a7d9e4e126db63924e1b67f2413afe43e997fc481a342fac792e",
+      "local_sha256": "c216e9c64d85a7d9e4e126db63924e1b67f2413afe43e997fc481a342fac792e",
+      "signer": "signer_01",
+      "signer_split": "train",
+      "standard_split": "test",
+      "reference": "sujith wilson"
+    },
+    {
+      "filename": "-QvgvxCbm1o_seg001.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/-QvgvxCbm1o_seg001.mp4",
+      "bytes": 1016558,
+      "publisher_lfs_sha256": "c79cf4c3ef3081d6efed044a36a2ac2d98824f5b3682e7e0b516bc3aed2edfb9",
+      "local_sha256": "c79cf4c3ef3081d6efed044a36a2ac2d98824f5b3682e7e0b516bc3aed2edfb9",
+      "signer": "signer_01",
+      "signer_split": "train",
+      "standard_split": "test",
+      "reference": "vijayabaskar"
+    },
+    {
+      "filename": "-QvgvxCbm1o_seg002.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/-QvgvxCbm1o_seg002.mp4",
+      "bytes": 369473,
+      "publisher_lfs_sha256": "b1601f7b26a2b3005f84d4154177058ba0167b2d6184b92a18426fa223ad2bd5",
+      "local_sha256": "b1601f7b26a2b3005f84d4154177058ba0167b2d6184b92a18426fa223ad2bd5",
+      "signer": "signer_01",
+      "signer_split": "train",
+      "standard_split": "test",
+      "reference": "pudur"
+    },
+    {
+      "filename": "0tAnNTbFYl4_seg000.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/0tAnNTbFYl4_seg000.mp4",
+      "bytes": 1068587,
+      "publisher_lfs_sha256": "55b66ffdc9e9e1524227503edb6ebf2fcb4bee2785fed6db8a039a8720d36ce5",
+      "local_sha256": "55b66ffdc9e9e1524227503edb6ebf2fcb4bee2785fed6db8a039a8720d36ce5",
+      "signer": "signer_02",
+      "signer_split": "test",
+      "standard_split": "test",
+      "reference": "islamabad"
+    },
+    {
+      "filename": "1Iz-3J1C_7g_seg000.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/1Iz-3J1C_7g_seg000.mp4",
+      "bytes": 1219939,
+      "publisher_lfs_sha256": "2230a2f47e66d2928bcc309597fa3ef5fb84b281cd5da79fdd56f61bde4bb84f",
+      "local_sha256": "2230a2f47e66d2928bcc309597fa3ef5fb84b281cd5da79fdd56f61bde4bb84f",
+      "signer": "signer_02",
+      "signer_split": "test",
+      "standard_split": "test",
+      "reference": "nirav modi"
+    },
+    {
+      "filename": "1RFhDPEM6UU_seg000.mp4",
+      "source": "https://huggingface.co/datasets/kirandevraj/ISL-Fingerspelling/resolve/f62471b421bd2244664c6814ad4a80a6e314d537/videos/1RFhDPEM6UU_seg000.mp4",
+      "bytes": 732297,
+      "publisher_lfs_sha256": "ed7e81da81b7d6af9085f9ce31e14fd7ab7b6d021cba2fe55a3d12879ee2d438",
+      "local_sha256": "ed7e81da81b7d6af9085f9ce31e14fd7ab7b6d021cba2fe55a3d12879ee2d438",
+      "signer": "signer_01",
+      "signer_split": "train",
+      "standard_split": "test",
+      "reference": "pimparpada"
+    }
+  ]
+}
