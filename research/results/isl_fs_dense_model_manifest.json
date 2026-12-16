@@ -1,0 +1,105 @@
+{
+  "model_name": "ISL-FS-Dense signer-independent RGB recognition",
+  "publisher": "kirandevraj",
+  "project_url": "https://kirandevraj.github.io/ISL-Fingerspelling/",
+  "model_repository": "https://huggingface.co/kirandevraj/ISL-Fingerspelling",
+  "revision": "7782c74253bc10d51ea4082a09ac9f987589caf8",
+  "source_url": "https://huggingface.co/kirandevraj/ISL-Fingerspelling/resolve/7782c74253bc10d51ea4082a09ac9f987589caf8/recognition_signer.pt",
+  "filename": "recognition_signer.pt",
+  "bytes": 57519547,
+  "acquired_utc": "2026-12-16T04:20:59.8227870Z",
+  "published_sha256": "f54ff6b837ad898818f855ffadb282fbf9e9b58e9b5c0c379a32d3873ad6c9e4",
+  "verified_local_sha256": "f54ff6b837ad898818f855ffadb282fbf9e9b58e9b5c0c379a32d3873ad6c9e4",
+  "weights_license": "CC BY-NC 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+  "attribution": "Kirandevraj et al., Dense Frame Annotations for Low-Resource ISL Fingerspelling Recognition, ICPR 2026. Unmodified recognition weights for noncommercial academic evaluation.",
+  "paper": "https://doi.org/10.1007/978-3-032-31930-2_18",
+  "architecture": "resnet18-bilstm2x256-ctc28-aux28",
+  "environment": {
+    "python": "3.12.1",
+    "torch": "2.6.0+cpu",
+    "torchvision": "0.21.0+cpu",
+    "numpy": "1.26.4",
+    "opencv-contrib-python": "4.11.0.86"
+  },
+  "inspection": {
+    "status": "passed",
+    "serialization": "PyTorch ZIP",
+    "root_keys": [
+      "epoch",
+      "model_state_dict",
+      "best_cer"
+    ],
+    "unsafe_globals": [],
+    "weights_only": true,
+    "device": "cpu",
+    "strict_restoration": true,
+    "tensors": {
+      "float32": 120,
+      "int64": 20
+    },
+    "tensor_bytes": 57475200,
+    "parameters": 14359160,
+    "all_finite": true,
+    "process_memory_limit_bytes": 4294967296,
+    "timeout_seconds": 120
+  },
+  "preprocessing": {
+    "source": "segmented signer-framed BGR uint8",
+    "resize": "224x224 INTER_LINEAR before RGB conversion",
+    "normalization": "ImageNet RGB",
+    "paper_frame_cap": 200,
+    "local_limits": {
+      "max_full_frames": 400,
+      "max_source_frames": 2000,
+      "max_side_pixels": 4096,
+      "max_decoded_bytes": 536870912,
+      "max_cnn_batch": 32
+    }
+  },
+  "synthetic_inference": {
+    "status": "passed",
+    "seed": 25,
+    "input_resolution_hw": [
+      96,
+      128
+    ],
+    "synthetic_only": true,
+    "lengths": [
+      1,
+      7,
+      33
+    ],
+    "batches": [
+      32,
+      8
+    ],
+    "cpu_threads": 2,
+    "load_ms": 195.0814,
+    "clip_33_ms": {
+      "preprocess": 6.4883,
+      "cnn": 751.7597,
+      "recurrent": 6.2122,
+      "ctc": 0.0989,
+      "total": 764.5591
+    },
+    "repeated_ms": {
+      "preprocess": 7.7046,
+      "cnn": 720.982,
+      "recurrent": 5.4909,
+      "ctc": 0.1033,
+      "total": 734.2808
+    },
+    "repeat_max_abs": 0,
+    "batch_max_abs": 0,
+    "peak_process_mib": 619.2813,
+    "state_unchanged": true,
+    "socket_attempts": 0
+  },
+  "known_limitations": [
+    "Synthetic execution only. Recognition quality and parity with the published pipeline remain unverified.",
+    "Requires an already segmented, signer-framed clip. No localization, automatic cropping, live streaming or sentence translation.",
+    "CTC alphabet contains only lowercase English letters and space, plus blank.",
+    "Timing and peak working set are observations from a single CPU smoke run."
+  ]
+}
