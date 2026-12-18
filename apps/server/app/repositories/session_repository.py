@@ -1,5 +1,10 @@
 
+from hashlib import sha256
+import json
+from uuid import UUID
+
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.core.database import mongodb
 from app.models.sessions import EmergencySession
@@ -16,17 +21,61 @@ def get_sessions_collection():
 
 
 
-async def create_session(session: EmergencySession) -> dict:
+class IdempotencyConflict(Exception):
+    """The scoped key already names a different request."""
+
+
+def creation_id(identity: str, key: UUID) -> str:
+    # Demo scope only. Replace the claimed ID with the authenticated subject
+    # before use with real identities. The key itself grants no access.
+    scope = json.dumps(["POST /sessions/", identity, str(key)], separators=(",", ":"))
+    return "sos:v1:" + sha256(scope.encode("utf-8")).hexdigest()
+
+
+async def insert_session(session: EmergencySession, key: UUID | None) -> tuple[dict, bool]:
+    """Insert once. Only the winner of a keyed insert should notify subscribers."""
     collection = get_sessions_collection()
-    session_data = session.model_dump(mode="json")
+    public = session.model_dump(mode="json")
+    document = public.copy()  # The driver may add an ObjectId to unkeyed inserts.
+    if key is not None:
+        document["_id"] = creation_id(session.citizen_id, key)
 
-    await collection.insert_one(session_data)
+    try:
+        result = await collection.insert_one(document)
+    except DuplicateKeyError as exc:
+        if key is None:
+            raise
+        details = exc.details or {}
+        if "keyPattern" in details and details["keyPattern"] != {"_id": 1}:
+            raise
+        if "keyValue" in details and details["keyValue"] != {"_id": document["_id"]}:
+            raise
+        # Never resolve by public session ID, description or most recent request.
+        existing = await collection.find_one({
+            "_id": document["_id"], "citizen_id": session.citizen_id,
+        })
+        if (
+            not existing
+            or existing.get("_id") != document["_id"]
+            or existing.get("citizen_id") != session.citizen_id
+            or not existing.get("session_id")
+            or existing.get("status") not in ("waiting", "active", "ended")
+            or not public.keys() <= existing.keys()
+        ):
+            raise
+        if existing.get("initial_message") != session.initial_message:
+            raise IdempotencyConflict() from None
+        # Return the current lifecycle state without writing or reactivating it.
+        return {name: existing[name] for name in public}, False
 
-    # Return only the session fields, excluding MongoDB's internal _id.
-    return await collection.find_one(
-        {"session_id": session.session_id},
-        {"_id": 0},
-    )
+    if not result.acknowledged:
+        raise PyMongoError("Session write unconfirmed")
+    return public, True
+
+
+async def create_session(session: EmergencySession) -> dict:
+    row, _ = await insert_session(session, None)
+    return row
 
 
 

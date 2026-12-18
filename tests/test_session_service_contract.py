@@ -82,6 +82,8 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
             send_to_operator=AsyncMock(),
         )
         repository = ModuleType("app.repositories.session_repository")
+        repository.IdempotencyConflict = type("IdempotencyConflict", (Exception,), {})
+        repository.insert_session = AsyncMock()
         self.repository = repository
         for name in (
             "create_session", "get_session", "claim_waiting_session", "end_open_session",
@@ -213,10 +215,42 @@ class SessionServiceContractTests(unittest.IsolatedAsyncioTestCase):
         }
         self.manager.send_to_control_room.assert_awaited_once_with({
             **shared, "message": "A new emergency request is waiting.",
-        })
+        }, best_effort=True)
         self.manager.send_to_session.assert_awaited_once_with({
             **shared, "message": "A new emergency session has been created.",
-        }, row["session_id"])
+        }, row["session_id"], best_effort=True)
+
+    async def test_failed_insert_does_not_emit_creation(self):
+        self.repository.create_session.side_effect = RuntimeError("failed")
+        with self.assertRaises(RuntimeError):
+            await self.create()
+        self.assert_no_notifications()
+
+    async def test_creation_survives_failed_and_stalled_destinations(self):
+        self.manager.send_to_session.side_effect = ConnectionError("private detail")
+
+        async def stall(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        self.manager.send_to_control_room.side_effect = stall
+        with patch.object(self.service, "CREATION_NOTIFY_TIMEOUT", 0.05), \
+                self.assertLogs(self.service.logger, level="WARNING") as logs:
+            row = await asyncio.wait_for(self.create(), 1)
+        self.assertEqual(self.storage.rows[row["session_id"]], row)
+        self.manager.send_to_control_room.assert_awaited_once()
+        self.manager.send_to_session.assert_awaited_once()
+        self.assertNotIn("private detail", str(logs.output))
+
+    async def test_keyed_replay_preserves_state_and_skips_notifications(self):
+        key = UUID("c4443b0c-341e-4304-889c-23317e2bc610")
+        for state in ("waiting", "active", "ended"):
+            row = {"session_id": "original", "status": state}
+            self.repository.insert_session.return_value = (row, False)
+            self.assertEqual(
+                await self.service.submit_emergency_session("synthetic", "hi", key),
+                (row, False),
+            )
+        self.assert_no_notifications()
 
     async def test_activation_preserves_identity_and_sets_operator_and_timestamp(self):
         row = await self.create("Synthetic request")

@@ -1,36 +1,35 @@
 # SignBridge AI — development handoff
 
 ## Project and status
-Official title: SignBridge AI: Intelligent Emergency Communication System for Deaf Individuals Using Dynamic Indian Sign Language Recognition. BIET, JNTUH, CSM-B, Group 11, 2026–27. Local root: `C:\Users\raman\OneDrive\Desktop\project\signbridge`. This is conversation-confirmed history, not a fresh checkout audit. Read AGENTS.md and reconcile actual files before edits.
+
+**SignBridge AI: Intelligent Emergency Communication System for Deaf Individuals Using Dynamic Indian Sign Language Recognition**
+
+BIET, JNTUH, CSM-B, Group 11, 2026–27. Local root `C:\Users\raman\OneDrive\Desktop\project\signbridge`. Preserve the continuous dynamic ISL-to-English objective and the [original project plan](docs/PROJECT_PLAN.md).
+
+**18 December 2026.** Phases 2.11 through 2.11.2 are implemented. The owner accepted the visual design and froze the citizen and operator interfaces. Phase 2.12 begins in local AI research. See the [master roadmap](docs/MASTER_ROADMAP.md).
 
 ## Working baseline
-- React citizen/control-room apps, FastAPI, MongoDB session persistence, registration/login/me endpoints previously tested. Full auth enforcement not verified.
-- Citizen creates emergency with optional initial description; operator receives queue notification, sees initial message, accepts/opens session; citizen typed and predefined messages, operator replies and termination confirmed. Waiting/active tabs, refresh and sidebar implemented. Message durability, ownership, concurrency and reconnect not verified.
-- Citizen camera start/stop, permission, preview, restart, denial, refresh cleanup and coexistence with chat confirmed. No video transmission or recording yet. Frontend build not confirmed.
-- AI checkpoint strict load, synthetic prediction, deterministic repeat scores, 134-feature landmark extraction and preprocessing tests passed. Authentic video evaluation 11/11. Live infrastructure works but recognition unreliable.
+
+- **Platform.** One-tap SOS accepts an empty description. Editable presets and typed messages work independently of Signing. The citizen sees the saved reference and chat connectivity separately. The operator can reconcile the queue, accept, reply and end communication.
+- **Reliability.** A scoped retry key recovers the original session after a lost response. Post-insert notification failures are isolated. Queue refresh reconciles by session ID. Chat delivery and history still lack durable acknowledgements.
+- **Verification.** Phase 2.11.2 passed 64 automated tests and 17 simulated browser workflows. One operator update arrived through queue refresh after a delay of unknown cause. Live MongoDB concurrency, physical-device and assistive-technology trials remain open. Local evidence: `C:\SignBridgeData\Phase2112-Review-20261218\Review.html`.
+
+- **Security.** Registration, login and identity endpoints exist. Session routes and socket subscriptions do not enforce authenticated ownership in the reviewed code. IDs in paths and request bodies are claims. Demo IDs, debug payload logging and loopback URLs remain. Use synthetic identities and messages only. No public backend, real dispatch or family contact. No sensitive profile, GPS, media or real emergency data.
+- **Track A.** Reuse the existing pose extractor, strict CPU inference, bounded research worker, diagnostic probes and contract tests in isolation. Both webcam approaches failed practical use. No AI is connected to SOS creation. The next bounded [AI comparison](docs/MASTER_ROADMAP.md#a1--bounded-ai-investigation-after-phase-211) can proceed alongside platform security work after the 2.11 implementation slice.
 
 ## Existing contracts
-REST: POST `/auth/register`, POST `/auth/login`, GET `/auth/me`; POST `/sessions/`, GET `/sessions/waiting`, GET `/sessions/active`, GET `/sessions/{session_id}`, POST `/sessions/{session_id}/activate`, POST `/sessions/{session_id}/end`.
 
-WS: `/ws/control-room/{operator_id}`, `/ws/operator/{session_id}/{operator_id}`, `/ws/user/{session_id}/{citizen_id}`. Historical citizen sends `{ "text": ... }`; receives `connection`, `operator_message`, `emergency_accepted`, `emergency_ended`. Inspect actual event payloads before edits.
-
-Session fields: session_id, citizen_id, operator_id, initial_message, status, created_at, connected_at, ended_at; waiting/active/ended. Test IDs citizen_test_001 and operator_test_001 are not authenticated identities. Mongo `_id` serialization fixed. API http://127.0.0.1:8000, WS ws://127.0.0.1:8000; citizen 5173, operator 5174. Commands/versions in AGENTS.md.
+- REST auth uses `POST /auth/register`, `POST /auth/login` and `GET /auth/me`. The main application directly registers the session router and WebSocket paths.
+- `POST /sessions/` currently accepts `citizen_id` and optional `initial_message`. A blank ID is rejected. Trimmed empty text becomes null. The session model allows up to 1,000 characters. First creation returns 201. An optional UUIDv4 `Idempotency-Key` scopes retries to the claimed citizen. Identical replay returns the existing public session and 200, conflicting content returns 409 and an invalid key returns 422. Keyed documents use a deterministic internal ID.
+- `GET /sessions/waiting`, `GET /sessions/active` and `GET /sessions/{session_id}` support queue refresh and lookup. `POST /sessions/{session_id}/activate` takes `operator_id`. An unsuccessful claim returns 409. `POST /sessions/{session_id}/end` returns 404 for absent or already ended sessions.
+- WebSockets use `/ws/control-room/{operator_id}`, `/ws/operator/{session_id}/{operator_id}` and `/ws/user/{session_id}/{user_id}`. The citizen supplies the citizen ID as `user_id`. Keep `{"text":"…"}`, `connection`, `citizen_message`, `operator_message`, `emergency_created`, `emergency_accepted` and `emergency_ended` compatible. The control room reloads session details over REST.
+- MongoDB collection `emergency_sessions` exposes `session_id`, `citizen_id`, `operator_id`, `initial_message`, `status`, `created_at`, `connected_at` and `ended_at`. Keep private `_id` out of responses. Keep `waiting`, `active` and `ended` separate from future incident and rescue outcomes.
 
 ## Environment
-Backend `.env` in `apps/server/`. Historical Settings fields: app_name, app_version, mongo_uri, database_name, secret_key, algorithm, access_token_expire_minutes, cors_origins. Verify exact aliases in `app/core/config.py`; historical example names differ. Never print real values.
 
-| Names to verify | Purpose |
-|---|---|
-| APP_NAME, APP_VERSION | Metadata |
-| MONGO_URI / MONGODB_URI | Connection URI; secret if credentials embedded |
-| DATABASE_NAME | Database selection; isolate test DB |
-| SECRET_KEY / JWT_SECRET_KEY | JWT signing secret |
-| ALGORITHM / JWT_ALGORITHM | Signing algorithm, historically HS256 |
-| ACCESS_TOKEN_EXPIRE_MINUTES | Token lifetime, historically 30 |
-| CORS_ORIGINS | Allowed origins, historically localhost:5173 and :5174; verify parser |
-| DEBUG, HOST, PORT | Historical sample; verify consumed fields; CLI sets host/port |
-
-Do not introduce both aliases blindly. Atlas was discussed; verify actual deployment/version and network/IP allowlist if applicable. Frontends historically hardcode API/WS URLs; no verified VITE_* contract. No SMS/media/WebRTC provider or credentials selected. Research local checkpoint needs no established API secret. Preserve separate venvs and record exact installed versions before upgrades.
+- Local API `http://127.0.0.1:8000`, sockets `ws://127.0.0.1:8000`, citizen 5173 and operator 5174. A separate phone's loopback points to itself. External network changes require separate approval. Do not expose the unauthenticated backend.
+- Manifest and lock review on 17 December 2026 found citizen React/React DOM 19.2.8, TypeScript 6.0.3 and Vite 8.2.0 in the lock. Control room locks React/React DOM 19.3.1, TypeScript 6.0.3 and Vite 8.3.5. Local Node 22.23.2 and npm 10.9.8. Both apps list dev, build, lint and preview with no test script. Use `npm.cmd` where PowerShell blocks the npm script shim. Keep all locks and environments unchanged.
+- Backend settings names in `apps/server/app/core/config.py` are `APP_NAME`, `APP_VERSION`, `DEBUG`, `HOST`, `PORT`, `MONGODB_URI`, `DATABASE_NAME`, `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` and `CORS_ORIGINS`. The current application lists local CORS origins directly. Never print settings values or edit secrets. Preserve separate server and research interpreters. No database access or server startup during this review.
 
 ## AI implementation
 Pretrained-first, not training from scratch. Official https://github.com/AI4Bharat/INCLUDE; dataset https://zenodo.org/records/4010759; metadata https://huggingface.co/datasets/ai4bharat/INCLUDE. Upstream clone `research/INCLUDE/`. Full INCLUDE no-CNN Transformer Small checkpoint URL from pretrained_links.json: https://api.wandb.ai/files/abdur-ai4bharat/include-no-cnn/2kuznb3t/augs_transformer.pth. Local `research/checkpoints/include_no_cnn_transformer_small.pth` (46,230,805 bytes reported); no trusted checksum verified. Label map `research/INCLUDE/label_maps/label_map_include.json`, 263 classes. Verify code/data/weight licenses separately; dataset noncommercial share-alike reported.
@@ -59,15 +58,36 @@ Pretrained-first, not training from scratch. Official https://github.com/AI4Bhar
 
 All top1/top5 correct; only 11 selected clips/four classes, not overall accuracy. Scores not calibrated. Hospital_01 synthetic robustness 11/12: original, shifts ±10%, scale 0.8/1.2/1.5, temporal 0.7/1.5 and combined passed; 2x frames failed. Single clip, not signer-independent validation.
 
-## Current blocker — Phase 5.5.1
-Manual S/E/R/Q webcam script predicted cow/window/transportation instead of intended signs, scores ~28–60%, 81–147 frames vs original 49–76. Several sequences had no hand landmarks; 14 frames rejected. Repeated E reused buffer (137 frames/window42.95%); clearing in finally suggested, not confirmed. MediaPipe XNNPACK/feedback/NORM_RECT warnings not fatal by themselves. First inference106.4ms, later ~12–15ms. User reports same posture still fails. No confirmed live accuracy because expected labels per trial not logged. Do not blame user or assume domain shift proven.
+## Practical validation and Phase 2.10 closure
 
-Next experiment: raw webcam recorder without simultaneous MediaPipe, then fresh offline extraction:
-```powershell
-.\research\.venv\Scripts\python.exe research/scripts/record_gesture.py
-.\research\.venv\Scripts\python.exe research/scripts/test_video_prediction.py research/test_videos/live_hospital.avi --expected hospital --preview
-```
-Compare FPS, resolution, duration, hand coverage, wrist assignment, idle frames, tracking state and feature order. Recorder FPS approximate; MJPEG difference. Compare same raw frames with fresh/persistent extractor; temporal resampling separately. No arbitrary threshold, blind missing-frame removal or tuning on baseline clips.
+**Failed practical validation.** Preserve the negative results and the controls. The owner reported `b` only in manual fingerspelling, absent automatic candidates and apparently inactive controls. Keyboard controls are state-dependent. Manual S/E bypasses localization. The historical protocol predates this report.
+
+Earlier INCLUDE observations under the historical Phase 5.5.1 heading included cow, window and transportation at roughly 28–60% on 81–147 frames, missing hand detections, a rejected 14-frame take and a repeated E result of window at 42.95% on 137 frames. First inference took 106.4 ms and subsequent calls about 12–15 ms. Expected labels were not logged per attempt in that run. Keep these observations separate from the later labelled W1/W2 results. The previous recording proposal is superseded. Do not capture personal footage.
+
+| Evidence already available | Interpretation |
+|---|---|
+| [INCLUDE diagnostics](research/results/include_diagnostics_phase_2_2.csv) | For two hospital trials, W1 predicted loud and W2 skirt. Any-hand coverage was 21.62% and 76.92%. None of 36 variants per trial recovered top-1 hospital. The current `recording_state.py` consumes the buffer on finish. Earlier repeated-E observations are historical. |
+| [Phase 2.7 held-out summary](research/results/isl_fs_dense_heldout_summary.json) | 49 of 50 scored, one unsupported. Full-sequence CER 17.60%, exact 10/49, one held-out signer. Do not generalize to a population. |
+| [Phase 2.8 diagnostics](research/results/isl_fs_dense_phase_2_8_diagnostics.json) and [Phase 2.9 localization](research/results/isl_fs_dense_localization_summary.json) | Prior comparisons used selected outcomes, segmented clips and synthetic boundaries. No independently annotated continuous webcam accuracy. |
+| Phase 2.10.1 replay | Three full sequences, 280 frames, plus their matching first automatic windows agreed across independent reference, offline and streaming recognition. All returned `aims` for full `aiims`. Artificially widening `samruddhi` yielded 85 blanks despite correct delivery. |
+| Overload and boundaries | Diagnostic replay at 29.97 FPS filled the queue. Slower delivery preserving source timestamps completed. A full queue can lose manual E without an image drop. One-candidate review can discard a new onset. Keep threshold 0.95, gap 0.3 s and minimum span 0.5 s as the baseline. |
+
+No single cause for the owner's `b` result has been established. Historical checks included 229 targeted contracts, with 32 webcam and 24 localization contracts rerun after diagnostic work. These are engineering checks. No tests, inference, camera or personal recording ran during this documentation pass.
+
+## Research inventory
+
+All six files below were **untracked at the start**. Keep them in their current locations, outside the proposed Phase 2.11 application change list. Untracked files are absent from a fresh checkout. Do not rely on them at runtime or assume Git can recover them.
+
+| File | Reusable work and boundary |
+|---|---|
+| [Webcam protocol](research/results/isl_fs_dense_webcam_protocol.json) | Paired prompts, negative controls and trial fields. Preserve its original pending status as history. |
+| [Streaming worker](research/scripts/isl_fs_dense_streaming.py) | Ordered bounded queues, worker isolation, cancellation, manual interval handling and timing. Overload and interval transitions remain open. |
+| [Webcam UI](research/scripts/isl_fs_dense_webcam.py) | Explicit start, optional crop, display-only mirror and cleanup. Keyboard research interface only. |
+| [Webcam diagnostics](research/scripts/diagnose_isl_fs_dense_webcam.py) | Input comparison, tensor statistics, frame counters, scores, rejection reasons and raw CTC path. Instrumentation adds overhead. |
+| [Synthetic smoke script](research/scripts/test_isl_fs_dense_webcam.py) | Exercises CPU models, manual handoff and shutdown on generated frames. |
+| [Webcam contracts](tests/test_isl_fs_dense_webcam_contract.py) | Mocked camera, queue, timing, failure, control and cleanup checks. |
+
+Preserve all checkpoints, approved recordings, manifests, result CSV/JSON files and environments. Review research separately by these six exact paths. Any future archival commit needs explicit owner authorization. Never use a broad add, clean, reset or stash to separate the work.
 
 ## Expanded product — required, not implemented
 - Citizen account with family contacts (name, phone, relationship, notification consent), profile and SOS. Permission-based location, typed fallback. Guest SOS proposed, not approved as final; account required to store contacts.
@@ -78,21 +98,20 @@ Compare FPS, resolution, duration, hand coverage, wrist assignment, idle frames,
 - Complete incident timeline/archive: messages, video, transcript, assignments, responder reports, verification and notification audit. Role/ownership checks, minimum disclosure, no real data in tests.
 
 ## Remaining AI and integration roadmap
-- Fix live isolated recognition; then validated temporal segmentation, unknown/idle rejection, duplicate prevention. INCLUDE is not unrestricted continuous translation. Evaluate pretrained continuous ISL translation research (iSign/ISLTranslate candidates, checkpoint/license/metrics unverified). Do not substitute fingerspelling for full translation. Typed/quick fallback remains.
-- Mandatory continuous fingerspelling: https://kirandevraj.github.io/ISL-Fingerspelling/ and https://aclanthology.org/2025.wslp-main.6.pdf. Evaluate ISL-FS-Dense, MLP-BiLSTM/ResNet-BiLSTM after verifying weights, inputs, signer-independent CER/WER and licenses. Separate mode for names/places; no verified usable checkpoint yet.
-- INCLUDE exact labels doctor/hospital/medicine/police available; help/pain/accident/ambulance/fire/emergency/water/danger/call absent. `fall` is Seasons, not falling injury. Emergency dataset https://data.mendeley.com/datasets/2vfdm42337/1 (824 clips: accident, call, doctor, help, hot, lose, pain, thief). Prefer compatible pretrained model; selective fine-tuning only if needed/approved. No blind dataset merging.
-- Rule-based candidate sentence generation first, optional lightweight language model later; no invented details; citizen confirmation. Emergency classification from confirmed text, operator override. Separate AI service proposed because venvs differ. TTS/STT, PWA, analytics, Docker remain proposals; providers not selected.
-- Evaluate unseen signers, class-wise precision/recall/F1, top-k, rejection, CER/WER, translation fidelity, FPS/latency, message delivery/reconnect, authorization, accessibility, assignment and notification failure cases. Separate own metrics from papers.
+
+- Preserve the 263-class INCLUDE baseline. Its inputs permit one visible hand. A label alone cannot establish that a one-handed variant conveys the same meaning. Doctor, hospital, medicine and police exist. Help, pain, accident, ambulance, fire, emergency, water, danger and call are absent. The season label `fall` cannot represent injury.
+- Resolve worker throughput separately from recognition accuracy. Compare INCLUDE with approved OpenHands ST-GCN, then SL-GCN if justified, LSTM for a latency question and frozen embeddings with independent exemplars. Require weight permission, provenance, safe inspection and specific approval before acquisition. Consider a small classifier only after demonstrating a remaining gap. No training from scratch.
+- Ask Deaf ISL users and specialists to validate genuine one-handed forms, variants and facial cues. The [emergency dataset](https://data.mendeley.com/datasets/2vfdm42337/1) contains paired raw and cropped examples. Keep each pair in the same evaluation split. No collection or downloads approved here.
+- Keep [ISL-FS-Dense](https://kirandevraj.github.io/ISL-Fingerspelling/) as optional spelling support. Local signer weights are present under CC BY-NC 4.0 research manifests. Maintain a separate continuous natural ISL translation track including iSign, ISLTranslate and ISLiM research, and investigate FDMSE-ISL access for viewpoint diversity.
+- Measure signer-disjoint precision, recall, abstention, latency, false activations, translation fidelity and communication completion. Never promote a draft to a citizen statement without confirmation. Keep raw predictions distinct from verified facts.
 
 ## Design and gotchas
-Stitch https://stitch.withgoogle.com/projects/7678351124719091109; export stitch_signbridge_ai_system_blueprint.zip contains DESIGN.md, code.html, screen.png (locate locally). Operational Response: #122033 navy, #1D3048 secondary, #3268ED accent, #F4F7FB background, #17263C text, #52647C secondary text, #E0E7F0 border, #16895B success, #9A6500 warning, #B42318 critical. Manrope headings, DM Sans body. Citizen mobile-first 16:9 camera, incident banner, transcript/fallback. Operator three panes queue/details, video/chat, AI/actions. Distinguish citizen typed, AI candidate, citizen-confirmed and operator reply. Responder portal same design. No validated confidence thresholds.
+The accepted Clinical Calm citizen design and dark Operational Intelligence control room are frozen. The original Stitch export remains a historical reference. Keep the Signal Thread tied to observed session events. Continuous ISL-to-English is a research objective. No validated confidence thresholds.
 
 Earlier bcrypt/passlib issue resolved; preserve versions. WS404 fixed by route registration. Windows venvs separate and not reliably portable. Git previously attempted to stage venv files (CRLF warnings); audit tracked assets/ignore rules. Never delete local assets to reduce Git size.
 
-## Next three isolated tasks
-1. Read-only audit and safety baseline: tree, git status, tracked large files, ignore rules, package locks, settings aliases (names only), REST/WS contracts and tests. Report differences and rollback plan. No edits until approval.
-2. Live recognition diagnostic only: verify recorder and buffer-clear fix, add minimal non-destructive diagnostics after approval. Compare same raw clip fresh/persistent tracking, log expected label, FPS, hand coverage, frames, top-k. Preserve baseline CSV/checkpoint. Acceptance: reproducible evidence and next hypothesis, not fabricated accuracy. Ask user to run webcam if inaccessible.
-3. Response workflow contract design only: additive incident/assignment/contact/notification/media contracts, role/state-transition tests using synthetic data, map existing session APIs. Mock verified-outcome notification, no real SMS/dispatch or production DB. Acceptance: approved schema/API proposal and tests or test plan; implementation separately approved.
+## Next action and owner validation
 
-## First Codex prompt
-Read AGENTS.md and HANDOFF.md. Start Task 1 only. Inspect actual repository and report mismatches, risks, tracked large files and minimal next-task plan. Do not change files, install packages, download models, access real database records, commit or push until I approve. Preserve working behavior and local research assets.
+1. Review the exact staged platform paths for commit approval. Keep the six unfinished research files outside this commit.
+2. Start Phase 2.12 with bounded worker delivery, approved replay controls and framing. Genuine one-handed emergency signs require independently verified forms and labelled examples.
+3. Track authorization, durable chat, physical-device accessibility and practical recognition separately.

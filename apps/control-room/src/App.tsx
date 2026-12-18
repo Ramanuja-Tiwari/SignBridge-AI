@@ -1,12 +1,18 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
+import AppNavigation, { type Pane } from './components/AppNavigation'
+import IncidentDirectory from './components/IncidentDirectory'
+import SessionWorkspace from './components/SessionWorkspace'
+import Conversation from './components/Conversation'
+import ResponseContext from './components/ResponseContext'
+import { ConfirmDialog, Status } from './components/Interface'
 
 const API_URL = 'http://127.0.0.1:8000'
 const WS_URL = 'ws://127.0.0.1:8000'
 const OPERATOR_ID = 'operator_test_001'
 
-type EmergencySession = {
+export type EmergencySession = {
   session_id: string
   citizen_id: string
   operator_id?: string | null
@@ -44,6 +50,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<'waiting' | 'active'>('waiting')
   const [connected, setConnected] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [queueError, setQueueError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('Connecting to SignBridge services...')
   const [busySession, setBusySession] = useState('')
@@ -55,169 +62,151 @@ function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [chatDraft, setChatDraft] = useState('')
 
-  const notificationSocketRef = useRef<WebSocket | null>(null)
+  const refreshRef = useRef<AbortController | null>(null)
+  const [chatAttempt, setChatAttempt] = useState(0)
   const chatSocketRef = useRef<WebSocket | null>(null)
   const nextMessageId = useRef(1)
-  const chatBottomRef = useRef<HTMLDivElement | null>(null)
+  const [pane, setPane] = useState<Pane>('directory')
+  const [confirmation, setConfirmation] = useState<{ kind: 'end' | 'switch'; id: string }>()
+  const [lastEnded, setLastEnded] = useState('')
+  const socketSession = useRef('')
 
   const addChatMessage = useCallback(
     (sender: ChatMessage['sender'], text: string) => {
-      setChatMessages((previous) => [
-        ...previous,
-        {
-          id: nextMessageId.current++,
-          sender,
-          text,
-          time: new Date().toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-        },
-      ])
+      const id = nextMessageId.current++
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      setChatMessages(previous => [...previous, { id, sender, text, time }])
     },
     [],
   )
 
   const loadSessions = useCallback(async () => {
-    try {
-      const [waitingResponse, activeResponse] = await Promise.all([
-        fetch(`${API_URL}/sessions/waiting`),
-        fetch(`${API_URL}/sessions/active`),
-      ])
-
-      if (!waitingResponse.ok || !activeResponse.ok) {
-        throw new Error('Failed to load emergency sessions.')
+    refreshRef.current?.abort()
+    const controller = new AbortController()
+    refreshRef.current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 10000)
+    async function list(status: 'waiting' | 'active'): Promise<EmergencySession[]> {
+      const response = await fetch(API_URL + '/sessions/' + status, {
+        signal: controller.signal, cache: 'no-store',
+      })
+      if (!response.ok) throw new Error('Queue unavailable')
+      const { sessions } = await response.json()
+      if (!Array.isArray(sessions) || sessions.some(row => !row.session_id || row.status !== status)) {
+        throw new Error('Invalid queue')
       }
-
-      const [waitingData, activeData] = await Promise.all([
-        waitingResponse.json(),
-        activeResponse.json(),
-      ])
-      console.log('Waiting API response:', waitingData)
-      console.log('Active API response:', activeData)
-
-      const waitingSessions: EmergencySession[] = waitingData.sessions ?? []
-      const activeSessions: EmergencySession[] = activeData.sessions ?? []
-
-      setSessions([...waitingSessions, ...activeSessions])
-      setError('')
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Cannot reach the backend. Make sure FastAPI is running on port 8000.',
-      )
+      return sessions
+    }
+    try {
+      const [waiting, active] = await Promise.all([list('waiting'), list('active')])
+      if (refreshRef.current !== controller) return
+      // A claim can occur between reads. Active takes precedence for the same ID.
+      const rows = new Map([...waiting, ...active].map(row => [row.session_id, row]))
+      setSessions([...rows.values()])
+      setQueueError('')
+    } catch {
+      if (refreshRef.current === controller) {
+        setQueueError('Queue refresh failed. Displayed requests may be out of date. Try Refresh.')
+      }
     } finally {
-      setLoading(false)
+      clearTimeout(timeout)
+      controller.abort()
+      if (refreshRef.current === controller) {
+        refreshRef.current = null
+        setLoading(false)
+      }
     }
   }, [])
 
-  // Connect to emergency status notifications.
-
-useEffect(() => {
-  void loadSessions()
-  let disposed = false
-
-  const socket = new WebSocket(
-    `${WS_URL}/ws/control-room/${OPERATOR_ID}`,
-  )
-
-  notificationSocketRef.current = socket
-
-  socket.onopen = () => {
-    if (disposed) return
-    setConnected(true)
-    setNotice('Live connection established.')
-  }
-
-  socket.onmessage = (event) => {
-    
-    if (disposed) return
-
-    try {
-      const message: Notification = JSON.parse(event.data)
-
-      if (message.type === 'emergency_created') {
-        setNotice(
-          `New emergency request from ${message.citizen_id ?? 'citizen'}.`,
-        )
-        void loadSessions()
-      } else if (message.type === 'connection') {
-        setNotice('Connected to live emergency notifications.')
-      } else if (
-        message.type === 'emergency_accepted' ||
-        message.type === 'emergency_ended'
-      ) {
-        setNotice(message.message ?? 'Emergency status updated.')
+  useEffect(() => {
+    let disposed = false
+    const refreshVisible = () => {
+      if (!disposed && !document.hidden) void loadSessions()
+    }
+    const poll = window.setInterval(refreshVisible, 15000)
+    document.addEventListener('visibilitychange', refreshVisible)
+    // Avoid opening a short-lived duplicate channel on a StrictMode remount.
+    let notifications: WebSocket | undefined
+    const initial = window.setTimeout(() => {
+      refreshVisible()
+      const socket = new WebSocket(WS_URL + '/ws/control-room/' + OPERATOR_ID)
+      notifications = socket
+      socket.onopen = () => {
+        if (disposed) return
+        setConnected(true)
+        setNotice('Simulation only · No dispatch')
         void loadSessions()
       }
-    } catch {
-      setNotice('Received an unreadable notification.')
+      socket.onmessage = event => {
+        if (disposed) return
+        try {
+          const message: Notification = JSON.parse(event.data)
+          if (message.type === 'emergency_created' || message.type === 'emergency_accepted' ||
+              message.type === 'emergency_ended') {
+            setNotice(message.type === 'emergency_ended'
+              ? 'Session ended. Rescue outcome unverified.'
+              : message.message ?? 'Emergency status updated.')
+            void loadSessions()
+          }
+        } catch {
+          setNotice('Received an unreadable notification.')
+        }
+      }
+      socket.onclose = socket.onerror = () => {
+        if (disposed) return
+        setConnected(false)
+        setNotice('Live notifications offline. The visible queue still refreshes every 15 seconds.')
+      }
+    }, 0)
+    return () => {
+      disposed = true
+      clearTimeout(initial)
+      clearInterval(poll)
+      document.removeEventListener('visibilitychange', refreshVisible)
+      refreshRef.current?.abort()
+      refreshRef.current = null
+      notifications?.close()
     }
-  }
+  }, [loadSessions])
 
-  socket.onerror = () => {
-    if (!disposed) {
-      setNotice('Notification connection failed. Check the backend terminal.')
-    }
-  }
+  const selectedSession = sessions.find(session =>
+    session.session_id === selectedSessionId && session.status === 'active')
+  const hasActiveChat = Boolean(selectedSession)
 
-  socket.onclose = () => {
-    if (!disposed) {
-      setConnected(false)
-    }
-  }
-
-  return () => {
-    disposed = true
-    if (notificationSocketRef.current === socket) {
-      notificationSocketRef.current = null
-    }
-    socket.close()
-  }
-}, [loadSessions])
-
-const selectedSessionStatus = sessions.find(
-  (session) => session.session_id === selectedSessionId,
-)?.status
-
-  // Connect the operator chat to the selected emergency session.
-  useEffect(() => {
-    if (!selectedSessionId) {
-      setChatConnected(false)
-      setChatConnecting(false)
-      setChatNotice('Select an active session to start chatting.')
+  function openChat(sessionId: string, discard = false) {
+    if (sessionId !== selectedSessionId) {
+      if (chatDraft.trim() && !discard) {
+        setConfirmation({ kind: 'switch', id: sessionId })
+        return
+      }
+      setLastEnded('')
+      setChatMessages([])
+      setChatDraft('')
+      setSelectedSessionId(sessionId)
+    } else if (chatConnected || chatConnecting) {
+      navigate('chat')
       return
     }
-
-
-
-    if (selectedSessionStatus !== 'active') {
-      setChatConnected(false)
-      setChatConnecting(false)
-      setChatNotice('Chat is available only for active sessions.')
-      return
-    }
-
-    let disposed = false
-    const socket = new WebSocket(
-      `${WS_URL}/ws/operator/${encodeURIComponent(selectedSessionId)}/${encodeURIComponent(OPERATOR_ID)}`,
-    )
-
-    chatSocketRef.current = socket
+    navigate('chat')
     setChatConnected(false)
     setChatConnecting(true)
-    setChatMessages([])
-    setChatDraft('')
-    setChatNotice('Connecting to the citizen...')
-    nextMessageId.current = 1
+    setChatNotice('Connecting to the session…')
+    setChatAttempt(value => value + 1)
+  }
 
+  useEffect(() => {
+    if (!selectedSessionId || !hasActiveChat) return
+    let disposed = false
+    const socket = new WebSocket(
+      WS_URL + '/ws/operator/' + encodeURIComponent(selectedSessionId) + '/' + OPERATOR_ID,
+    )
+    chatSocketRef.current = socket
+    socketSession.current = selectedSessionId
     socket.onopen = () => {
       if (disposed) return
       setChatConnected(true)
       setChatConnecting(false)
-      setChatNotice('Connected to the citizen.')
-      addChatMessage('system', 'Live communication channel connected.')
+      setChatNotice('Chat connected. Citizen presence is unconfirmed.')
+      addChatMessage('system', 'Chat channel opened')
     }
 
     socket.onmessage = (event) => {
@@ -227,7 +216,7 @@ const selectedSessionStatus = sessions.find(
         const incoming: ChatServerMessage = JSON.parse(event.data)
 
         if (incoming.type === 'connection') {
-          setChatNotice('Connected. You can message the citizen.')
+          setChatNotice('Chat connected. Ask for a reply to confirm delivery.')
           return
         }
 
@@ -254,8 +243,11 @@ const selectedSessionStatus = sessions.find(
 
         if (incoming.type === 'emergency_ended') {
           addChatMessage('system', incoming.message ?? 'Emergency session ended.')
-          setChatNotice('This emergency session has ended.')
+          setChatNotice('Session ended. Rescue outcome unverified.')
           setChatConnected(false)
+          setLastEnded(selectedSessionId)
+          setSelectedSessionId('')
+          disposed = true
           socket.close()
           void loadSessions()
         }
@@ -287,63 +279,75 @@ const selectedSessionStatus = sessions.find(
         chatSocketRef.current = null
       }
     }
-  }, [selectedSessionId, selectedSessionStatus, addChatMessage, loadSessions])
+  }, [selectedSessionId, hasActiveChat, chatAttempt, addChatMessage, loadSessions])
 
   async function acceptSession(sessionId: string) {
     setBusySession(sessionId)
     setError('')
 
     try {
-      const response = await fetch(`${API_URL}/sessions/${sessionId}/activate`, {
+      const response = await fetch(`${API_URL}/sessions/${encodeURIComponent(sessionId)}/activate`, {
         method: 'POST',
+        signal: AbortSignal.timeout(10000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ operator_id: OPERATOR_ID }),
       })
 
       const data = await response.json()
 
-      if (!response.ok) {
-        throw new Error(data.detail ?? 'Could not accept emergency.')
+      if (response.status === 409) {
+        setError('Request missing or no longer waiting. Check the refreshed queue.')
+        await loadSessions()
+        return
       }
 
-      setNotice(`Emergency accepted: ${sessionId}`)
+      if (!response.ok || data.session_id !== sessionId || data.status !== 'active' || data.operator_id !== OPERATOR_ID) {
+        throw new Error('Acceptance unverified. Refresh the queue.')
+      }
+      setSessions(previous => previous.map(row => row.session_id === sessionId ? data : row))
+      if (!hasActiveChat) openChat(sessionId)
+      setNotice('Emergency accepted · ' + sessionId.slice(0,8))
       setActiveTab('active')
       await loadSessions()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not accept emergency.')
+    } catch {
+      setError('Acceptance unverified. Check the active queue for this session ID before retrying.')
+      await loadSessions()
     } finally {
       setBusySession('')
     }
   }
 
   async function endSession(sessionId: string) {
-    if (!window.confirm('End this emergency session?')) return
 
     setBusySession(sessionId)
     setError('')
 
     try {
-      const response = await fetch(`${API_URL}/sessions/${sessionId}/end`, {
+      const response = await fetch(`${API_URL}/sessions/${encodeURIComponent(sessionId)}/end`, {
         method: 'POST',
+        signal: AbortSignal.timeout(10000),
       })
 
       const data = await response.json()
 
-      if (!response.ok) {
-        throw new Error(data.detail ?? 'Could not end emergency.')
+      if (!response.ok || data.session_id !== sessionId) {
+        throw new Error('Unverified session end')
       }
 
-      setNotice(`Emergency session ended: ${sessionId}`)
+      setNotice('Session ended. Rescue outcome unverified.')
+      setSessions(previous => previous.filter(row => row.session_id !== sessionId))
 
       if (selectedSessionId === sessionId) {
+        setLastEnded(sessionId)
         setSelectedSessionId('')
         setChatConnected(false)
-        setChatNotice('This emergency session has ended.')
+        setChatNotice('Session ended. Rescue outcome unverified.')
       }
 
       await loadSessions()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not end emergency.')
+    } catch {
+      setError('Session end unverified. Refresh and check the session ID before retrying.')
+      await loadSessions()
     } finally {
       setBusySession('')
     }
@@ -355,14 +359,19 @@ const selectedSessionStatus = sessions.find(
     const text = chatDraft.trim()
     const socket = chatSocketRef.current
 
-    if (!text) return
+    if (!text || !chatConnected) return
 
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!hasActiveChat || socketSession.current !== selectedSessionId || !socket || socket.readyState !== WebSocket.OPEN) {
       setChatNotice('Chat is not connected. Please reconnect to the session.')
       return
     }
 
-    socket.send(JSON.stringify({ text }))
+    try {
+      socket.send(JSON.stringify({ text }))
+    } catch {
+      setChatNotice('Message not sent. Check the chat connection.')
+      return
+    }
     addChatMessage('operator', text)
     setChatDraft('')
   }
@@ -379,330 +388,64 @@ const selectedSessionStatus = sessions.find(
     (session) => session.status === activeTab,
   )
 
-  const selectedSession = sessions.find(
-    (session) => session.session_id === selectedSessionId,
-  )
-
-  useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [chatMessages])
-
-  return (
-    <main className="dashboard">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">S</div>
-          <div>
-            <h1>SignBridge</h1>
-            <span>AI CONTROL ROOM</span>
-          </div>
-        </div>
-
-
-<div className="nav-label">WORKSPACE</div>
-
-<button
-  type="button"
-  className="nav-item"
-  onClick={() =>
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
->
-  <span>▦</span> Overview
-</button>
-
-<button
-  type="button"
-  className="nav-item"
-  onClick={() =>
-    document.getElementById('emergency-management')?.scrollIntoView({
-      behavior: 'smooth',
-      block: 'start',
+  function navigate(next: Pane) {
+    setPane(next)
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>('.' + (next === 'chat' ? 'communication' : next))
+      if (el) {
+        el.tabIndex = -1
+        el.focus({ preventScroll: true })
+        el.scrollIntoView({ block: 'nearest' })
+      }
     })
   }
->
-  <span>◉</span> Emergency queue
-</button>
 
-<button
-  type="button"
-  className="nav-item"
-  onClick={() =>
-    document.getElementById('live-communication')?.scrollIntoView({
-      behavior: 'smooth',
-      block: 'start',
-    })
+  function proceed() {
+    if (!confirmation) return
+    const { id, kind } = confirmation
+    setConfirmation(undefined)
+    if (!sessions.some(row => row.session_id === id && row.status === 'active')) {
+      setError('That session is no longer in the active queue. Refresh and verify its status.')
+      return
+    }
+    if (kind === 'end' && id === selectedSessionId) void endSession(id)
+    else if (kind === 'switch') openChat(id, true)
   }
->
-  <span>⌁</span> Live communication
-</button>
 
-
-        <div className="sidebar-bottom">
-          <div className={`connection-dot ${connected ? 'online' : ''}`} />
-          <div>
-            <strong>{connected ? 'Live connection' : 'Disconnected'}</strong>
-            <small>Emergency notification channel</small>
-          </div>
-        </div>
-      </aside>
-
-      <section className="main-panel">
-        <header className="topbar">
-          <div>
-            <div className="eyebrow">EMERGENCY RESPONSE / OVERVIEW</div>
-            <h2>Control room</h2>
-            <p>Monitor and coordinate incoming emergency requests.</p>
-          </div>
-
-          <div className="operator-chip">
-            <div className="avatar">OP</div>
-            <div>
-              <strong>Operator</strong>
-              <small>{OPERATOR_ID}</small>
-            </div>
-          </div>
-        </header>
-
-        <div className="status-banner">
-          <span className={`status-indicator ${connected ? 'online' : ''}`} />
-          <span>{notice}</span>
-          <button className="refresh-button" onClick={() => void loadSessions()}>
-            Refresh
-          </button>
-        </div>
-
-        {error && <div className="error-banner">{error}</div>}
-
-        <section className="metrics">
-          <article className="metric-card">
-            <div className="metric-top">
-              <span>Waiting requests</span>
-              <span className="metric-icon amber">!</span>
-            </div>
-            <strong>{loading ? '—' : waitingCount}</strong>
-            <small>Awaiting operator acceptance</small>
-          </article>
-
-          <article className="metric-card">
-            <div className="metric-top">
-              <span>Active sessions</span>
-              <span className="metric-icon green">↗</span>
-            </div>
-            <strong>{loading ? '—' : activeCount}</strong>
-            <small>Currently in progress</small>
-          </article>
-
-          <article className="metric-card">
-            <div className="metric-top">
-              <span>Live channel</span>
-              <span className="metric-icon blue">⌁</span>
-            </div>
-            <strong className="connection-value">{connected ? 'Online' : 'Offline'}</strong>
-            <small>Real-time notifications</small>
-          </article>
-        </section>
-
-        <section
-        className="queue-section"
-          id="emergency-management"
->
-          <div className="section-heading">
-            <div>
-              <h3>Emergency management</h3>
-              <p>Monitor incoming requests and manage active sessions.</p>
-            </div>
-            <button className="refresh-button" onClick={() => void loadSessions()}>
-              Refresh
-            </button>
-          </div>
-
-          <div className="queue-tabs">
-            <button
-              className={activeTab === 'waiting' ? 'queue-tab selected' : 'queue-tab'}
-              onClick={() => setActiveTab('waiting')}
-            >
-              Waiting ({waitingCount})
-            </button>
-            <button
-              className={activeTab === 'active' ? 'queue-tab selected' : 'queue-tab'}
-              onClick={() => setActiveTab('active')}
-            >
-              Active ({activeCount})
-            </button>
-          </div>
-
-          {loading ? (
-            <div className="empty-state">Loading emergency requests...</div>
-          ) : filteredSessions.length === 0 ? (
-            <div className="empty-state">
-              <div className="empty-icon">✓</div>
-              <h4>{activeTab === 'waiting' ? 'No waiting emergencies' : 'No active emergencies'}</h4>
-              <p>
-                {activeTab === 'waiting'
-                  ? 'New emergency requests will appear here automatically.'
-                  : 'Accepted emergency sessions will appear here once loaded from the backend.'}
-              </p>
-            </div>
-          ) : (
-            <div className="table-wrapper">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Citizen / Session</th>
-                    <th>Requested</th>
-                    <th>Status</th>
-                    <th>Operator</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSessions.map((session) => (
-                    <tr key={session.session_id}>
-                      
-<td className="citizen-session-cell">
-  <strong>{session.citizen_id}</strong>
-  <small className="session-id">{session.session_id}</small>
-
-  <div className="initial-message-preview">
-    <span>Emergency description</span>
-    <p>
-      {session.initial_message?.trim() ||
-        'No initial description provided.'}
-    </p>
-  </div>
-</td>
-
-                      <td>
-                        {session.created_at
-                          ? new Date(session.created_at).toLocaleString()
-                          : '—'}
-                      </td>
-                      <td>
-                        <span className={`status-pill ${session.status}`}>
-                          {session.status}
-                        </span>
-                      </td>
-                      <td>{session.operator_id ?? 'Unassigned'}</td>
-                      <td>
-                        <div className="actions">
-                          {session.status === 'waiting' && (
-                            <button
-                              className="accept-button"
-                              disabled={busySession === session.session_id}
-                              onClick={() => void acceptSession(session.session_id)}
-                            >
-                              {busySession === session.session_id ? 'Working...' : 'Accept'}
-                            </button>
-                          )}
-
-                          {session.status === 'active' && (
-                            <>
-                              <button
-                                className="accept-button"
-                                onClick={() => setSelectedSessionId(session.session_id)}
-                              >
-                                {selectedSessionId === session.session_id ? 'Chat selected' : 'Open chat'}
-                              </button>
-                              <button
-                                className="end-button"
-                                disabled={busySession === session.session_id}
-                                onClick={() => void endSession(session.session_id)}
-                              >
-                                {busySession === session.session_id ? 'Working...' : 'End session'}
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <section className="chat-section" id="live-communication">
-          <div className="section-heading">
-            <div>
-              <h3>Live communication</h3>
-              <p>
-                {selectedSession
-                  ? `Citizen: ${selectedSession.citizen_id}`
-                  : 'Choose an active emergency and open its chat.'}
-              </p>
-            </div>
-            <span className={`status-pill ${chatConnected ? 'active' : 'waiting'}`}>
-              {chatConnected ? 'Connected' : chatConnecting ? 'Connecting' : 'Offline'}
-            </span>
-          </div>
-
-          {selectedSession && (
-            <div className="chat-session-info">
-              <span>Session ID</span>
-              <code>{selectedSession.session_id}</code>
-            </div>
-          )}
-
-          <div className="chat-status" role="status">{chatNotice}</div>
-
-          <div className="chat-messages" aria-live="polite">
-            {chatMessages.length === 0 ? (
-              <div className="chat-empty">
-                <div className="empty-icon">⌁</div>
-                <h4>No messages yet</h4>
-                <p>Messages from the citizen will appear here in real time.</p>
-              </div>
-            ) : (
-              chatMessages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`chat-message ${message.sender}`}
-                >
-                  <div className="chat-message-meta">
-                    <strong>
-                      {message.sender === 'citizen'
-                        ? 'Citizen'
-                        : message.sender === 'operator'
-                          ? 'You'
-                          : 'System'}
-                    </strong>
-                    <time>{message.time}</time>
-                  </div>
-                  <p>{message.text}</p>
-                </div>
-              ))
-            )}
-            <div ref={chatBottomRef} />
-          </div>
-
-          <form className="chat-compose" onSubmit={sendChatMessage}>
-            <input
-              value={chatDraft}
-              onChange={(event) => setChatDraft(event.target.value)}
-              placeholder={
-                chatConnected
-                  ? 'Type a message to the citizen...'
-                  : 'Connect to an active session first'
-              }
-              aria-label="Message to citizen"
-              disabled={!chatConnected}
-              maxLength={2000}
-            />
-            <button type="submit" disabled={!chatConnected || !chatDraft.trim()}>
-              Send message
-            </button>
-          </form>
-          <p className="chat-footnote">
-            Live messages are relayed through the active session WebSocket.
-          </p>
-        </section>
-
-        <footer>SignBridge AI · Emergency communication platform</footer>
-      </section>
+  const closing = confirmation?.kind === 'end'
+  return <div className="control-room">
+    <button className="skip" onClick={() => navigate('chat')}>Skip to communication</button>
+    <AppNavigation operator={OPERATOR_ID} pane={pane} navigate={navigate}/>
+    <section aria-label="Queue and notifications" className="overview-strip row">
+      <div className="counts"><b>{loading ? '–' : waitingCount}</b> Waiting <b>{loading ? '–' : activeCount}</b> Active</div>
+      <span className="muted" role="status">{notice}</span>
+      <span role="status"><Status tone={connected ? 'good' : 'wait'}>Notifications {connected ? 'connected' : 'offline'}</Status></span>
+    </section>
+    {queueError && <p className="error" role="alert">{queueError}</p>}
+    {error && <p className="error" role="alert">{error} <button onClick={() => setError('')}>Dismiss</button></p>}
+    <main className={'station show-' + pane}>
+      <IncidentDirectory sessions={filteredSessions} selected={selectedSessionId}
+        waiting={waitingCount} active={activeCount} tab={activeTab} change={setActiveTab}
+        accept={acceptSession} open={openChat} refresh={loadSessions}
+        loading={loading} busy={busySession} failed={Boolean(queueError)} />
+      <SessionWorkspace session={selectedSession} connected={chatConnected} connecting={chatConnecting}
+        busy={Boolean(busySession)} end={() => setConfirmation({ kind: 'end', id: selectedSessionId })}
+        reconnect={() => openChat(selectedSessionId)}
+        notice={selectedSessionId && !hasActiveChat ? 'Missing from active queue. Refresh to verify.'
+          : lastEnded ? 'Session ended. Rescue outcome unverified. Reference ' + lastEnded
+          : selectedSession ? chatNotice : ''}>
+        <Conversation key={selectedSessionId} draft={chatDraft} setDraft={setChatDraft} messages={chatMessages}
+          send={sendChatMessage} canSend={chatConnected && hasActiveChat}
+          hint={chatConnected ? 'Live chat · Ask for a reply to confirm delivery.' : 'Reconnect to send your draft.'} />
+      </SessionWorkspace>
+      <ResponseContext session={selectedSession} connected={chatConnected} connecting={chatConnecting} endedId={lastEnded}/>
     </main>
-  )
+    {confirmation && <ConfirmDialog title={closing ? 'End this session?' : 'Discard this draft?'}
+      onCancel={() => setConfirmation(undefined)} onConfirm={proceed} action={closing ? 'End session' : 'Discard and switch'}>
+      {closing ? 'Closing chat does not verify a rescue outcome.' : 'Your unsent message will be discarded when switching to the selected session.'}
+      <p>Reference <code>{confirmation.id}</code></p>
+    </ConfirmDialog>}
+  </div>
 }
 
 export default App

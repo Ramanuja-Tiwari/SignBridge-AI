@@ -1,10 +1,11 @@
 """Exercise the production connection manager with synthetic sockets only."""
 
+import asyncio
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 
 MODULE = runpy.run_path(str(
@@ -57,6 +58,26 @@ class ConnectionManagerContractTests(unittest.IsolatedAsyncioTestCase):
             send.assert_awaited_once_with(self.event)
         citizen.assert_not_awaited()
         chat.assert_not_awaited()
+
+    async def test_best_effort_creation_bounds_each_destination(self):
+        async def stall(_message):
+            await asyncio.Event().wait()
+
+        for group in ("control_room:", "session:one:user:"):
+            self.add_socket(group + "slow").side_effect = stall
+            self.add_socket(group + "offline").side_effect = ConnectionError("private")
+            healthy = self.add_socket(group + "available")
+            unrelated = self.add_socket("session:two:user:other")
+            event = {"type": "emergency_created"}
+            with patch.dict(MODULE["_notify"].__globals__, NOTIFY_TIMEOUT=0.05), \
+                    self.assertLogs(MODULE["logger"], level="WARNING") as logs:
+                call = (self.manager.send_to_control_room(event, best_effort=True)
+                        if group == "control_room:" else
+                        self.manager.send_to_session(event, "one", best_effort=True))
+                await asyncio.wait_for(call, 1)
+            healthy.assert_awaited_once_with(event)
+            unrelated.assert_not_awaited()
+            self.assertNotIn("private", str(logs.output))
 
     async def test_creation_keeps_existing_control_room_error_behavior(self):
         failed = self.add_socket("control_room:offline")
